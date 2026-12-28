@@ -1,7 +1,7 @@
 <p align="center"><img src="site/img/icon.svg" width="96" alt=""></p>
 <h1 align="center">Raseef · رصيف</h1>
 <p align="center">A liquid glass dock for Windows 11. Icons grow under the pointer, and windows pour into them.</p>
-<p align="center"><a href="https://github.com/EmadEdu2033/raseef/releases/latest/download/raseef.exe"><b>Download raseef.exe</b></a> · <a href="#بالعربي">بالعربي</a></p>
+<p align="center"><a href="https://github.com/EmadEdu2033/raseef/releases/latest/download/raseef.exe"><b>Download raseef.exe</b></a> · <a href="https://raseef-app.github.io/">Website</a> · <a href="#بالعربي">بالعربي</a></p>
 
 ![A window pours into its icon on the dock and comes back](site/img/genie.webp)
 
