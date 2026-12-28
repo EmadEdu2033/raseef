@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raseef: a liquid glass dock for Windows 11</title>
+<meta name="description" content="Raseef puts a liquid glass dock in place of the Windows 11 taskbar. Icons grow under the pointer, and windows pour into them. Free and open source.">
+<meta name="theme-color" content="#0a2540">
+<meta property="og:title" content="Raseef رصيف">
+<meta property="og:description" content="A liquid glass dock for Windows 11. Free and open source.">
+<meta property="og:image" content="https://emadedu2033.github.io/raseef/img/cover.jpg">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="preload" as="image" href="img/quay.webp" fetchpriority="high">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alexandria:wght@300;500;700&family=IBM+Plex+Sans+Arabic:wght@400;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script>
+  // Before anything is painted, so that the page does not change its language in front of the reader.
+  (() => {
+    let l = null;
+    try { l = localStorage.getItem('lang'); } catch {}
+    l = l || (navigator.language || 'en').slice(0, 2);
+    if (l === 'ar') { document.documentElement.lang = 'ar'; document.documentElement.dir = 'rtl'; }
+  })();
+</script>
+</head>
+<body>
+<header class="hero" id="top">
+  <nav aria-label="Main">
+    <a class="mark" href="#top"><img src="img/icon.svg" width="34" height="34" alt=""><b>Raseef</b><span lang="ar">رصيف</span></a>
+    <a href="https://github.com/EmadEdu2033/raseef"><i class="en">Source code</i><i class="ar">الكود</i></a>
+    <button id="lang" type="button"><i class="en" lang="ar">العربية</i><i class="ar" lang="en">English</i></button>
+  </nav>
+
+  <div class="pitch">
+    <h1><i class="en">A quay for your windows.</i><i class="ar">رصيف ترسى عليه برامجك.</i></h1>
+    <p><i class="en">Raseef puts a liquid glass dock in place of the Windows 11 taskbar. Icons grow under the pointer, and windows pour into them.</i><i class="ar">رصيف بيحط دوك من الزجاج السائل مكان شريط المهام في ويندوز 11. الأيقونات بتكبر تحت الماوس، والشبابيك بتنسكب جواها.</i></p>
+    <a class="get" href="https://github.com/EmadEdu2033/raseef/releases/latest/download/raseef.exe"><i class="en">Download for Windows 11</i><i class="ar">حمّله لويندوز 11</i></a>
+    <small><i class="en">One file, 3.7 MB. Free, open source, no account.</i><i class="ar">ملف واحد، 3.7 ميجا. مجاني ومفتوح المصدر، ومن غير حساب.</i></small>
+  </div>
+
+  <div class="stage" id="stage" dir="ltr">
+    <canvas id="sea" aria-hidden="true"></canvas>
+    <button id="down" type="button" aria-label="Minimise the window"></button>
+    <p class="hint" id="hint"><i class="en">Minimise me</i><i class="ar" dir="rtl">صغّر الشباك ده</i></p>
+    <div class="dock" id="dock">
+      <button type="button" data-icon="start" aria-label="Start"></button>
+      <button type="button" data-icon="files" aria-label="Files"></button>
+      <button type="button" data-icon="web" aria-label="Web"></button>
+      <button type="button" data-icon="notes" aria-label="Notes"></button>
+      <button type="button" data-icon="photo" aria-label="Bring the window back" id="photo" class="open"></button>
+      <button type="button" data-icon="music" aria-label="Music"></button>
+      <button type="button" data-icon="gear" aria-label="Settings"></button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="film" aria-labelledby="film-h">
+    <div>
+      <h2 id="film-h"><i class="en">Small and light</i><i class="ar">خفيف على جهازك</i></h2>
+      <dl>
+        <div><dt><i class="en">Memory</i><i class="ar">الرامات</i></dt><dd><i class="en">about 30 MB</i><i class="ar">حوالي 30 ميجا</i></dd></div>
+        <div><dt><i class="en">Processor, at rest</i><i class="ar">البروسيسور وإنت مش بتستخدمه</i></dt><dd><i class="en">under 1%</i><i class="ar">أقل من 1%</i></dd></div>
+      </dl>
+    </div>
+    <img src="img/genie.webp" width="1100" height="618" loading="lazy" alt="A window with a sunset pours down into its icon on the dock and comes back out">
+  </section>
+
+  <section class="glass" aria-labelledby="glass-h">
+    <img src="img/wave.webp" width="1100" height="232" loading="lazy" alt="The pointer moves along the dock and the icons under it grow">
+    <div>
+      <h2 id="glass-h"><i class="en">Glass that bends what is behind it</i><i class="ar">زجاج بيكسر اللي وراه</i></h2>
+      <p><i class="en">The edge of the dock works like a lens on the live desktop: video, wallpaper, or the window you are dragging past it. Dark, light, or following Windows.</i><i class="ar">حافة الدوك بتشتغل زي عدسة فوق سطح المكتب وهو شغال: فيديو، أو خلفية، أو شباك بتسحبه من وراها. غامق أو فاتح، أو زي إعدادات ويندوز.</i></p>
+    </div>
+  </section>
+
+  <section class="panels" aria-labelledby="panels-h">
+    <h2 id="panels-h"><i class="en">What else is moored here</i><i class="ar">إيه تاني على الرصيف</i></h2>
+    <figure class="p1"><img src="img/quick.webp" width="720" height="1021" loading="lazy" alt="Quick settings: Wi-Fi, Bluetooth, sound, power, brightness, and which app uses the camera and microphone"><figcaption><b><i class="en">Quick settings</i><i class="ar">الإعدادات السريعة</i></b><i class="en">They also name the app that is using your camera or microphone.</i><i class="ar">وبتقولك مين اللي بيستخدم الكاميرا أو المايك دلوقتي.</i></figcaption></figure>
+    <figure class="p2"><img src="img/home.webp" width="720" height="1177" loading="lazy" alt="The home panel: music, timer, recent copies, calendar"><figcaption><b><i class="en">Home</i><i class="ar">اللوحة الرئيسية</i></b><i class="en">Music, a timer, to-dos, your calendar, and the last things you copied.</i><i class="ar">الموسيقى، ومؤقت، ومهامك، والتقويم، وآخر حاجات نسختها.</i></figcaption></figure>
+    <figure class="p3"><img src="img/clips.webp" width="1100" height="805" loading="lazy" alt="The clipboard list with a search field and a preview"><figcaption><b><i class="en">Clipboard, on <kbd>Win</kbd> <kbd>V</kbd></i><i class="ar">الحافظة، بزرار <kbd dir="ltr">Win V</kbd></i></b><i class="en">Search it, keep what you use often, and see the pictures at a proper size.</i><i class="ar">ابحث فيها، وثبّت اللي بتستخدمه كتير، وشوف الصور بحجم واضح.</i></figcaption></figure>
+    <figure class="p4"><img src="img/start.webp" width="1100" height="1046" loading="lazy" alt="Start with pinned apps, recent files and a search field"><figcaption><b><i class="en">Start and search</i><i class="ar">ابدأ والبحث</i></b><i class="en">Apps, files, settings, sums, and the web from one field.</i><i class="ar">برامج وملفات وإعدادات وحسابات، والنت كمان، من خانة واحدة.</i></figcaption></figure>
+  </section>
+
+  <section class="safe" aria-labelledby="safe-h">
+    <h2 id="safe-h"><i class="en">Your taskbar always comes back</i><i class="ar">شريط المهام بيرجع دايمًا</i></h2>
+    <div>
+      <p><i class="en">Raseef changes no system file and asks for no administrator rights. A second, tiny process watches it: if Raseef quits, crashes or is killed, that one puts the Windows taskbar back.</i><i class="ar">رصيف ما بيغيّرش أي ملف في النظام، وما بيطلبش صلاحيات مدير. ومعاه برنامج صغير بيراقبه: لو رصيف اتقفل أو وقع، بيرجّع شريط مهام ويندوز مكانه.</i></p>
+      <p><i class="en">Not sure yet? This runs it beside the normal taskbar and takes no keys:</i><i class="ar">لسه مش متأكد؟ الأمر ده بيشغّله جنب الشريط العادي، من غير ما ياخد أي اختصارات:</i></p>
+      <code dir="ltr">raseef.exe --try</code>
+    </div>
+  </section>
+
+  <section class="start" aria-labelledby="start-h">
+    <h2 id="start-h"><i class="en">Getting it running</i><i class="ar">إزاي تشغّله</i></h2>
+    <ol>
+      <li><i class="en">Download <b>raseef.exe</b> and open it. There is no installer.</i><i class="ar">حمّل <b dir="ltr">raseef.exe</b> وافتحه. مفيش برنامج تثبيت.</i></li>
+      <li><i class="en">Windows may say it does not know the publisher, because the file is not signed yet. Choose <b>More info</b>, then <b>Run anyway</b>. If you would rather not, build it from the source.</i><i class="ar">ممكن ويندوز يقولك إنه مش عارف الناشر، لأن الملف لسه من غير توقيع رقمي. اختار <b dir="ltr">More info</b> وبعدها <b dir="ltr">Run anyway</b>. ولو مش مرتاح لده، ابنيه بنفسك من الكود.</i></li>
+      <li><i class="en">To end it, right-click the dock and choose <b>Quit</b>. The normal taskbar is back at once.</i><i class="ar">عشان تقفله، كليك يمين على الدوك واختار <b dir="ltr">Quit</b>. الشريط العادي بيرجع على طول.</i></li>
+    </ol>
+    <a class="get" href="https://github.com/EmadEdu2033/raseef/releases/latest/download/raseef.exe"><i class="en">Download for Windows 11</i><i class="ar">حمّله لويندوز 11</i></a>
+    <small><i class="en">Needs Windows 11 on a 64-bit Intel or AMD processor. The program itself speaks English and Polish for now.</i><i class="ar">محتاج ويندوز 11 على معالج Intel أو AMD بنظام 64 بت. البرنامج نفسه لغته إنجليزي وبولندي لحد دلوقتي.</i></small>
+  </section>
+</main>
+
+<footer>
+  <p><i class="en">Raseef is free software under the GNU GPL 3.0. It is based on <a href="https://github.com/fursonek/smooth">Smooth</a> by fursonek and its contributors; parts of the glass follow <a href="https://github.com/bilalgursen/liquid-glass">Liquid Glass Kit</a> by Bilal Abdullah Gürşen. It is not connected with Microsoft.</i><i class="ar">رصيف برنامج حر برخصة GNU GPL 3.0. مبني على <a href="https://github.com/fursonek/smooth">Smooth</a> من fursonek واللي ساهموا معاه، وأجزاء من الزجاج مأخوذة من <a href="https://github.com/bilalgursen/liquid-glass">Liquid Glass Kit</a> لـ<span dir="ltr">Bilal Abdullah Gürşen</span>. ومالوش علاقة بمايكروسوفت.</i></p>
+  <p><a href="https://github.com/EmadEdu2033/raseef"><i class="en">Source code</i><i class="ar">الكود</i></a> <a href="https://github.com/EmadEdu2033/raseef/releases"><i class="en">All versions</i><i class="ar">كل الإصدارات</i></a> <a href="https://github.com/EmadEdu2033/raseef/issues"><i class="en">Report a problem</i><i class="ar">بلّغ عن مشكلة</i></a></p>
+</footer>
+<script src="quay.js"></script>
+</body>
+</html>

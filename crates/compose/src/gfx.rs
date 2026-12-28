@@ -1,6 +1,7 @@
 //! Devices shared by the whole process, and surfaces to paint on.
 use crate::painter::{Painter, Shared};
 use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
 use std::rc::Rc;
 use windows::core::*;
 use windows::Foundation::Size;
@@ -10,6 +11,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::IDCompositionDesktopDevice;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::WinRT::Composition::*;
@@ -44,13 +46,39 @@ fn d3d_device() -> Result<ID3D11Device> {
     }
 }
 
+/// The factory of the compositor, seen from the other side. Not in the documentation.
+#[interface("22118adf-23f1-4801-bcfa-66cbf48cc51b")]
+unsafe trait IInteropFactory: IUnknown {
+    unsafe fn iids(&self) -> HRESULT;
+    unsafe fn class_name(&self) -> HRESULT;
+    unsafe fn trust(&self) -> HRESULT;
+    unsafe fn create(&self, device: *mut c_void, callback: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT;
+}
+/// A compositor that can take pictures of other windows into its own tree, for liquid glass.
+fn sharing(d3d: &ID3D11Device) -> Result<Compositor> {
+    let f = windows::core::factory::<Compositor, IInteropFactory>()?;
+    let mut out = std::ptr::null_mut();
+    unsafe {
+        f.create(d3d.as_raw(), std::ptr::null_mut(), &Compositor::IID, &mut out).ok()?;
+        Ok(Compositor::from_raw(out))
+    }
+}
+
 impl Gfx {
+    /// Have what was changed on the screen when this returns.
+    pub fn commit(&self) -> Result<()> {
+        let d: IDCompositionDesktopDevice = self.compositor.cast()?;
+        unsafe {
+            d.Commit()?;
+            d.WaitForCommitCompletion()
+        }
+    }
     /// The calling thread needs a dispatcher queue.
     pub fn new() -> Result<Rc<Gfx>> {
         unsafe {
-            let compositor = Compositor::new()?;
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let d3d = d3d_device()?;
+            let compositor = sharing(&d3d).or_else(|_| Compositor::new())?;
             let device = factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
             let surfaces = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
             Ok(Rc::new(Gfx { compositor, shared: Rc::new(Shared::new(&factory)?), factory, device: RefCell::new(device), d3d: RefCell::new(d3d), surfaces, generation: Cell::new(1) }))

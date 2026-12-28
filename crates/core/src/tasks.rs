@@ -87,6 +87,12 @@ pub fn match_app(aumid: &str, exe: &str, apps: &[(&str, &str)]) -> Option<usize>
     })
 }
 
+/// What the windows of a program go by that is in no list of apps: its path, the way its pin has it. Windows itself
+/// writes the same path now with capitals and now without.
+pub fn by_path<'a>(exe: &'a str, pins: &'a [String]) -> &'a str {
+    pins.iter().find(|p| p.eq_ignore_ascii_case(exe)).map_or(exe, |p| p)
+}
+
 /// Which task owns a media session? Each window supplies (task, app id, executable).
 /// Some players publish only a file name. Two browser profiles can share that file.
 pub fn media_owner<'a>(source: &str, windows: impl Iterator<Item = (&'a str, &'a str, &'a str)> + Clone) -> Option<&'a str> {
@@ -186,6 +192,14 @@ mod tests {
         assert_eq!(there[0].windows, [4], "not the one on the other screen");
         let main = only(&all, true, |h| h == 1);
         assert_eq!((ids(&main).as_str(), main[1].windows.len()), ("abx", 0), "pins stay, without a mark");
+    }
+    #[test]
+    fn a_window_finds_its_pin_however_the_path_is_written() {
+        let pins = s(&["Edge", r"C:\WINDOWS\system32\taskmgr.exe"]);
+        assert_eq!(by_path(r"C:\Windows\System32\Taskmgr.exe", &pins), pins[1]);
+        assert_eq!(by_path(r"C:\Windows\System32\calc.exe", &pins), r"C:\Windows\System32\calc.exe");
+        let w = [(1, by_path(r"C:\Windows\System32\Taskmgr.exe", &pins).to_string())];
+        assert_eq!(arrange(&mut vec![], &pins, &w, &[]).len(), 2, "no second button");
     }
     #[test]
     fn a_helper_belongs_to_its_app() {

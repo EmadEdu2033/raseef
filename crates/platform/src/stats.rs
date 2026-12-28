@@ -36,6 +36,14 @@ pub struct Process {
     pub exe: String,
     pub cpu: f32,
     pub memory: u64,
+    /// A program of the user's, not a part of Windows or of the shell itself, and Windows lets us end it.
+    pub can_end: bool,
+}
+fn can_end(exe: &str, pid: u32) -> bool {
+    let windows = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into());
+    let own = std::env::current_exe().is_ok_and(|p| p.to_string_lossy().eq_ignore_ascii_case(exe));
+    let apart = |s: &str| !exe.get(..s.len()).is_some_and(|e| e.eq_ignore_ascii_case(s));
+    !own && apart(&format!(r"{windows}\")) && unsafe { OpenProcess(PROCESS_TERMINATE, false, pid).map(|p| CloseHandle(p)).is_ok() }
 }
 
 #[derive(Default)]
@@ -98,6 +106,7 @@ impl Sampler {
     /// The hungriest programs, processes of one program added together.
     pub fn top(&mut self, n: usize, by_memory: bool) -> Vec<Process> {
         let mut out: Vec<Process> = vec![];
+        let mut pids: Vec<(String, u32)> = vec![];
         let mut seen = std::collections::HashMap::new();
         let (_, total) = cpu_times();
         let dt = total.saturating_sub(self.process_total).max(1);
@@ -124,7 +133,10 @@ impl Sampler {
                                 o.cpu += cpu;
                                 o.memory += c.PrivateUsage as u64;
                             }
-                            None => out.push(Process { exe, cpu, memory: c.PrivateUsage as u64 }),
+                            None => {
+                                pids.push((exe.clone(), pid));
+                                out.push(Process { exe, cpu, memory: c.PrivateUsage as u64, can_end: false })
+                            }
                         }
                     }
                 }
@@ -140,6 +152,9 @@ impl Sampler {
             out.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory)));
         }
         out.truncate(n);
+        for p in &mut out {
+            p.can_end = pids.iter().find(|x| x.0 == p.exe).is_some_and(|x| can_end(&p.exe, x.1));
+        }
         out
     }
 }
@@ -209,6 +224,14 @@ pub fn disks() -> Vec<Disk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_itself_cannot_be_ended() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        assert!(!can_end(&format!(r"{windows}\System32\dwm.exe"), std::process::id()));
+        assert!(!can_end(&format!(r"{}\explorer.exe", windows.to_uppercase()), std::process::id()));
+        assert!(!can_end(&std::env::current_exe().unwrap().to_string_lossy(), std::process::id()));
+        assert!(can_end(r"C:\Program Files\x\x.exe", std::process::id()));
+    }
     #[test]
     fn activity_is_the_time_not_idle() {
         assert_eq!(busy((0, 0), (75, 100)), 0.25);

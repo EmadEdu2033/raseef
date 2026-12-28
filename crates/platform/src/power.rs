@@ -38,6 +38,8 @@ pub enum Mode {
     Balanced,
     Performance,
 }
+/// The plan every Windows comes with.
+const BALANCED: u128 = 0x381b4222_f694_41f0_9685_ff5bb260df2e;
 const EFFICIENCY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
 const BETTER: GUID = GUID::from_u128(0x3af9b8d9_7c97_431d_ad78_34a8bfea439f);
 const BEST: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
@@ -45,8 +47,46 @@ const BEST: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
 fn powrprof(name: PCSTR) -> Option<unsafe extern "system" fn() -> isize> {
     unsafe { GetProcAddress(LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?, name) }
 }
-/// The slider in Windows' power settings. `None` when the current plan has no modes.
+/// What a plan says it is for: 0 saves power, 1 is for speed, 2 lies in between. Only that last kind has modes.
+fn kind(plan: &GUID) -> Option<u32> {
+    const GENERAL: GUID = GUID::from_u128(0xfea3413e_7e05_4911_9a71_700331f1c294);
+    const KIND: GUID = GUID::from_u128(0x245d8541_3943_4422_b025_13a784f679b7);
+    let mut v = 0;
+    unsafe {
+        let r = if battery().is_some_and(|b| !b.plugged) {
+            WIN32_ERROR(PowerReadDCValueIndex(None, Some(plan), Some(&GENERAL), Some(&KIND), &mut v))
+        } else {
+            PowerReadACValueIndex(None, Some(plan), Some(&GENERAL), Some(&KIND), &mut v)
+        };
+        r.is_ok().then_some(v)
+    }
+}
+fn active() -> GUID {
+    unsafe {
+        let mut p = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut p).is_ok() && !p.is_null() {
+            let g = *p;
+            let _ = LocalFree(Some(HLOCAL(p as _)));
+            g
+        } else {
+            GUID::zeroed()
+        }
+    }
+}
+/// How the computer runs. `None` when Windows does not say.
 pub fn mode() -> Option<Mode> {
+    judged(kind(&active()), slider())
+}
+/// A plan made for speed is just that, wherever the slider was left.
+fn judged(kind: Option<u32>, slider: Option<Mode>) -> Option<Mode> {
+    match kind {
+        Some(0) => Some(Mode::Efficiency),
+        Some(1) => Some(Mode::Performance),
+        _ => slider,
+    }
+}
+/// The slider in Windows' power settings.
+fn slider() -> Option<Mode> {
     unsafe {
         let f: unsafe extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(powrprof(s!("PowerGetEffectiveOverlayScheme"))?);
         let mut g = GUID::zeroed();
@@ -58,6 +98,16 @@ pub fn mode() -> Option<Mode> {
     }
 }
 pub fn set_mode(m: Mode) -> bool {
+    if mode() == Some(m) {
+        return true;
+    }
+    // Windows ignores the slider with a plan that is all for speed or all for saving, so leave that one first.
+    if kind(&active()).is_some_and(|k| k < 2) {
+        let modes: Vec<_> = plans().into_iter().filter(|p| kind(&GUID::from_u128(p.id)) == Some(2)).collect();
+        if let Some(p) = modes.iter().find(|p| p.id == BALANCED).or(modes.first()) {
+            set_plan(p.id);
+        }
+    }
     unsafe {
         let Some(f) = powrprof(s!("PowerSetActiveOverlayScheme")) else { return false };
         // The id is passed by value; on 64-bit Windows that means a pointer to a copy.
@@ -78,14 +128,7 @@ pub struct Plan {
 }
 pub fn plans() -> Vec<Plan> {
     unsafe {
-        let mut p = std::ptr::null_mut();
-        let active = if PowerGetActiveScheme(None, &mut p).is_ok() && !p.is_null() {
-            let g = *p;
-            let _ = LocalFree(Some(HLOCAL(p as _)));
-            g
-        } else {
-            GUID::zeroed()
-        };
+        let active = active();
         let mut out = vec![];
         for i in 0.. {
             let (mut g, mut n) = (GUID::zeroed(), 16u32);
@@ -341,6 +384,13 @@ mod tests {
     use super::*;
     fn screen(id: isize, name: &str, primary: bool) -> crate::util::Monitor {
         crate::util::Monitor { id, name: name.into(), x: 0, y: 0, w: 1920, h: 1200, scale: 1.0, primary }
+    }
+    #[test]
+    fn a_plan_for_speed_is_performance_wherever_the_slider_is() {
+        assert_eq!(judged(Some(1), Some(Mode::Balanced)), Some(Mode::Performance));
+        assert_eq!(judged(Some(0), Some(Mode::Performance)), Some(Mode::Efficiency));
+        assert_eq!(judged(Some(2), Some(Mode::Performance)), Some(Mode::Performance));
+        assert_eq!(judged(None, None), None);
     }
     #[test]
     fn the_laptop_panel_need_not_be_the_main_screen() {

@@ -73,6 +73,11 @@ pub fn month(m: u8) -> &'static str {
         MONTHS[i]
     }
 }
+/// The first three letters of it.
+pub fn month_short(m: u8) -> &'static str {
+    let name = month(m);
+    &name[..name.char_indices().nth(3).map_or(name.len(), |(i, _)| i)]
+}
 /// Polish names of days are written small, but not at the beginning of a line.
 pub fn capital(s: &str) -> String {
     let mut c = s.chars();

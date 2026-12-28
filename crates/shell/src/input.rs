@@ -18,6 +18,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
+/// How long the pill shows the volume or the brightness.
+const LEVEL_SHOWN: Duration = Duration::from_millis(1500);
+
 /// What the held mouse button is doing. Screens are given by their input window.
 pub enum Grab {
     None,
@@ -237,7 +240,7 @@ impl App {
                     self.screens[k].lift(&self.st, i, false, self.motion);
                 }
                 if slot == Slot::Bar(Island::Apps) {
-                    self.screens[k].magnify(None, self.motion);
+                    self.screens[k].magnify(&self.st, None, self.motion);
                 }
             }
         }
@@ -247,7 +250,9 @@ impl App {
                 self.screens[n].lift(&self.st, i, true, self.motion);
             }
             if over_apps && !matches!(was, Some((w, Slot::Bar(Island::Apps), _)) if w == win) {
-                self.screens[n].magnify(at.map(|a| a.0), self.motion);
+                self.screens[n].magnify(&self.st, at.map(|a| a.0), self.motion);
+            } else if let (true, Some((x, _))) = (over_apps, at) {
+                self.screens[n].lens_to(x);
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
@@ -626,8 +631,13 @@ impl App {
         }
         self.volume_shown();
     }
+    /// The brightness keys were pressed: say so the way the volume is shown.
+    pub fn light_shown(&mut self) {
+        (self.st.volume_until, self.st.light_until) = (None, Some(Instant::now() + LEVEL_SHOWN));
+        self.dirty |= topic::SOUND | topic::PILL;
+    }
     fn volume_shown(&mut self) {
-        self.st.volume_until = Some(Instant::now() + Duration::from_millis(1500));
+        (self.st.light_until, self.st.volume_until) = (None, Some(Instant::now() + LEVEL_SHOWN));
         self.dirty |= topic::SOUND | topic::PILL;
     }
 
@@ -967,6 +977,8 @@ impl App {
             }
         };
         match k {
+            // Windows changes it right after that.
+            Key::Language => self.later(Tick::Language, 150),
             Key::Win => {
                 if self.shown.panel.is_some() && !self.soft && self.panel() != Some(&What::Start) {
                     self.close(true)
@@ -1013,7 +1025,7 @@ impl App {
                 let to = self.st.switch.get(self.st.selected).copied();
                 self.end_switch();
                 if let Some(h) = to {
-                    wins::activate(h);
+                    self.bring(h);
                 }
             }
         }

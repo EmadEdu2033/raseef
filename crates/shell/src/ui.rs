@@ -184,6 +184,8 @@ pub struct Ui<'a, 'p> {
 pub struct Ctx {
     /// How many app buttons fit in the bar.
     pub apps: usize,
+    /// How large they are: smaller when there are many.
+    pub icon: f32,
     pub monitor: isize,
     pub w: f32,
     pub h: f32,

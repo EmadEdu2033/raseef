@@ -1,7 +1,7 @@
 //! Small things that move on top of painted content. The compositor runs all of them; once
 //! started they cost the program nothing. Sizes are physical pixels.
 use crate::gfx::{Gfx, Layer};
-use crate::glass::{fade, go, put, span, ui_color};
+use crate::glass::{fade, go, put, span, ui_color, Glass};
 use crate::painter::TextStyle;
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
@@ -109,6 +109,10 @@ impl Frame {
             (Some(r), Some(s)) => self.shape_to(r.inset(i, i), s),
             _ => Ok(()),
         }
+    }
+    /// Keep with what it belongs to while the lens spreads things out.
+    pub fn ride(&self, lens: &Lens) -> Result<()> {
+        lens.carry(&self.visual.cast()?, "o.Offset.X + o.Size.X / 2", Some(&self.geo.cast()?))
     }
     pub fn hide(&self, time: Duration) -> Result<()> {
         if self.at.take().is_some() {
@@ -274,6 +278,17 @@ impl Caret {
     }
 }
 
+/// How far a place in the row is from the pointer: 0 at it, ±1 at the reach of the lens `l` and beyond.
+fn near(x: &str) -> String {
+    format!("Clamp(({x} - l.x) / l.r, -1, 1)")
+}
+/// How far everything between the pointer and that place, having grown, pushes it away. This is the
+/// growth summed up on the way there, so what is under the pointer stays under it.
+fn shift(x: &str) -> String {
+    let n = near(x);
+    format!("(l.k * l.q * l.r * ({n} / 2 + Sin(3.14159 * {n}) / 6.28318))")
+}
+
 /// How far the pointer reaches: icons near it grow. One per bar.
 pub struct Lens {
     pub props: CompositionPropertySet,
@@ -283,17 +298,40 @@ impl Lens {
         let props = gfx.compositor.CreatePropertySet()?;
         props.InsertScalar(h!("x"), 0.0)?;
         props.InsertScalar(h!("k"), 0.0)?;
-        Ok(Lens { props })
+        let l = Lens { props };
+        l.tune(1.0, 1.0, 0.0)?;
+        Ok(l)
     }
-    /// Let a visual centred at `x` (in the lens' coordinates) grow up to `max` times.
-    pub fn attach(&self, v: &Visual, reach: f32, max: f32) -> Result<()> {
-        let c = v.Compositor()?;
-        let near = "Max(0, 1 - Abs(this.Target.Offset.X + this.Target.Size.X / 2 - l.x) / r)";
-        let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(1 + l.k * m * {near} * {near} * (3 - 2 * {near}), 1 + l.k * m * {near} * {near} * (3 - 2 * {near}), 1)")))?;
+    /// Things grow up to `max` times, less and less until `reach` from the pointer. `full` is the share of
+    /// the row that grows; the rest is space between things and stays as it is.
+    pub fn tune(&self, reach: f32, max: f32, full: f32) -> Result<()> {
+        self.props.InsertScalar(h!("r"), reach)?;
+        self.props.InsertScalar(h!("m"), max - 1.0)?;
+        self.props.InsertScalar(h!("q"), (max - 1.0) * full)
+    }
+    fn formula(&self, e: String, o: Option<&CompositionObject>) -> Result<ExpressionAnimation> {
+        let e = self.props.Compositor()?.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
         e.SetReferenceParameter(h!("l"), &self.props)?;
-        e.SetScalarParameter(h!("r"), reach)?;
-        e.SetScalarParameter(h!("m"), max - 1.0)?;
-        v.StartAnimation(h!("Scale"), &e)
+        if let Some(o) = o {
+            e.SetReferenceParameter(h!("o"), o)?;
+        }
+        Ok(e)
+    }
+    /// Let a picture grow from its ground, `ground` below its top, and make room for its neighbours.
+    pub fn attach(&self, v: &Visual, ground: f32) -> Result<()> {
+        let x = "this.Target.Offset.X + this.Target.Size.X / 2";
+        let s = format!("(1 + l.k * l.m * 0.5 * (1 + Cos(3.14159 * {})))", near(x));
+        let e = format!("Matrix4x4({s}, 0, 0, 0, 0, {s}, 0, 0, 0, 0, 1, 0, {} + this.Target.Size.X / 2 * (1 - {s}), {ground} * (1 - {s}), 0, 1)", shift(x));
+        v.StartAnimation(h!("TransformMatrix"), &self.formula(e, None)?)
+    }
+    /// Let something move along with what is at `x`, a formula in which `o` is another object.
+    pub fn carry(&self, v: &Visual, x: &str, o: Option<&CompositionObject>) -> Result<()> {
+        v.StartAnimation(h!("TransformMatrix"), &self.formula(format!("Matrix4x4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, {}, 0, 0, 1)", shift(x)), o)?)
+    }
+    /// The glass below the row grows as wide as the row does. The lens starts at its left edge.
+    pub fn widen(&self, glass: &Glass) -> Result<()> {
+        let props = glass.numbers_of();
+        glass.widen(&self.formula(format!("-{}", shift("0")), None)?, &self.formula(shift("o.w"), Some(&props.cast()?))?)
     }
     pub fn follow(&self, x: f32) -> Result<()> {
         self.props.InsertScalar(h!("x"), x)

@@ -154,7 +154,30 @@ pub fn claude(json: &str, seen: i64) -> Option<Plan> {
         let w = limits.get(k)?;
         Some(Window { label: String::new(), used: num(w, &["used_percentage"])? as f32, resets_at: secs(num(w, &["resets_at"])?), length })
     };
-    let windows: Vec<_> = [win("five_hour", 5 * 3600), win("seven_day", 7 * DAY)].into_iter().flatten().collect();
+    claude_plan([win("five_hour", 5 * 3600), win("seven_day", 7 * DAY)], seen)
+}
+
+/// What Claude Code keeps in its own `.claude.json` of the last time it asked for the limits.
+pub fn claude_kept(json: &str) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let kept = v.get("cachedUsageUtilization")?;
+    let win = |k: &str, length: i64| {
+        let w = kept.get("utilization")?.get(k)?;
+        Some(Window { label: String::new(), used: num(w, &["utilization"])? as f32, resets_at: w.get("resets_at").and_then(moment).unwrap_or(0), length })
+    };
+    claude_plan([win("five_hour", 5 * 3600), win("seven_day", 7 * DAY)], kept.get("fetchedAtMs").and_then(moment)?)
+}
+/// What Claude Code answers to `/usage`: `Current session: 20% used · resets …`. When that is, it says in words only.
+pub fn claude_said(text: &str, seen: i64) -> Option<Plan> {
+    let win = |what: &str, length: i64| {
+        let l = text.lines().find_map(|l| l.trim().strip_prefix(what))?;
+        let used = l[..l.find("% used")?].rsplit([' ', ':']).next()?.parse().ok()?;
+        Some(Window { label: String::new(), used, resets_at: 0, length })
+    };
+    claude_plan([win("Current session", 5 * 3600), win("Current week (all models)", 7 * DAY)], seen)
+}
+fn claude_plan(windows: [Option<Window>; 2], seen: i64) -> Option<Plan> {
+    let windows: Vec<_> = windows.into_iter().flatten().collect();
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
 }
 
@@ -261,6 +284,16 @@ mod tests {
         assert_eq!(p.windows, [win(34.0, 1000, 18000), win(58.5, 2000, 7 * DAY)]);
         assert_eq!(claude(r#"{"rate_limits":{}}"#, 0), None);
         assert_eq!(claude("nope", 0), None);
+    }
+    #[test]
+    fn reads_what_claude_keeps_and_says() {
+        let kept = r#"{"projects":{},"cachedUsageUtilization":{"fetchedAtMs":172800000000,"utilization":{"five_hour":{"utilization":20.0,"resets_at":"1970-01-02T00:00:10Z"},"seven_day":{"utilization":41,"resets_at":null},"limits":[]}}}"#;
+        let p = claude_kept(kept).unwrap();
+        assert_eq!((p.windows, p.seen), (vec![win(20.0, DAY + 10, 18000), win(41.0, 0, 7 * DAY)], 172800000));
+        assert_eq!(claude_kept("{}"), None);
+        let said = "You are using your subscription\n\nCurrent session: 20% used · resets 2:30pm (Africa/Cairo)\nCurrent week (all models): 41% used · resets Dec 27, 10pm";
+        assert_eq!(claude_said(said, 7).unwrap().windows, [win(20.0, 0, 18000), win(41.0, 0, 7 * DAY)]);
+        assert_eq!(claude_said("Failed to authenticate: OAuth session expired", 7), None);
     }
     #[test]
     fn reads_the_last_codex_line() {

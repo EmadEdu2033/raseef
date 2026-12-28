@@ -1,7 +1,34 @@
 # Changes
 
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
-those who use Smooth: what they will notice, in plain words.
+those who use Raseef: what they will notice, in plain words.
+
+Up to 0.5.0 this was [Smooth](https://github.com/fursonek/smooth) by fursonek and its contributors.
+
+## 0.6.0
+
+The first version of Raseef, made from Smooth 0.5.0.
+
+### New
+
+- The bar is a dock of liquid glass: its edge bends whatever is behind it, live. Panels, menus and previews are made of the same glass.
+- Icons grow under the pointer.
+- A window that is minimised pours into its icon, and comes back out of it. Programs that draw their own title bar do it too.
+- Quick settings name the program that uses your camera or microphone, and a green or orange dot shows on the bar while it does.
+- The bar shows which keyboard language is on, and a click changes it.
+- The bar can hide only under maximised windows. It is in its right-click menu.
+- A right click on an app can end its task.
+- If you used Smooth, your settings, lists and pinned apps come along at the first start.
+
+### Better
+
+- Glass costs next to nothing while nothing behind it moves, so games keep the graphics card to themselves.
+- The brightness and volume keys show one bubble, not a second one from Windows.
+- Windows snapped to a side of the screen leave from exactly where they are.
+
+### Fixed
+
+- A pinned Task Manager no longer opens as a second icon.
 
 ## 0.5.0
 

@@ -64,6 +64,16 @@ fn read(ids: &[u32], known: &[Note]) -> Option<Vec<Note>> {
     }
     Some(out)
 }
+/// Which there are, from the same list. Cheap, while Windows reads every single one again when it is asked.
+fn listed() -> Option<Vec<Vec<String>>> {
+    let dir = std::env::var_os("LOCALAPPDATA")?;
+    let db = Db::open(&Path::new(&dir).join(r"Microsoft\Windows\Notifications\wpndatabase.db"))?;
+    db.rows(c"SELECT Id FROM Notification WHERE Type = 'toast' ORDER BY Id", 0)
+}
+/// Ask Windows itself this many times after a change, in case it is behind its own list, and every so many looks anyway.
+const AFTER_CHANGE: u32 = 3;
+const ANYWAY: u32 = 40;
+
 /// The official way, in case the other one stops working.
 fn ask(n: &UserNotification) -> Result<Note> {
     // Windows does not say who sent it when the program was not installed as a package.
@@ -102,9 +112,9 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         // What there was at the last look, words or not.
         let (mut looked, mut late): (Vec<u32>, u32) = (vec![], 0);
         let mut seen: Option<HashSet<u32>> = None;
+        let (mut there, mut ask_for, mut idle) = (None, AFTER_CHANGE, 0);
         loop {
             // The change event only works for packaged apps, so look every now and then.
-            // One look costs well under a millisecond when nothing changed.
             match rx.recv_timeout(Duration::from_millis(1500)) {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
@@ -115,6 +125,15 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 Ok(Cmd::Look) | Err(RecvTimeoutError::Timeout) => {}
                 Err(_) => break,
             }
+            let now = listed();
+            idle += 1;
+            if now.is_none() || now != there || idle >= ANYWAY {
+                (there, ask_for, idle) = (now, AFTER_CHANGE, 0);
+            }
+            if ask_for == 0 && late == 0 {
+                continue;
+            }
+            ask_for = ask_for.saturating_sub(1);
             if !allowed(l.GetAccessStatus()) {
                 continue;
             }

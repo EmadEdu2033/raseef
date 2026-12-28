@@ -4,8 +4,9 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
+use crate::liquid::{self, Scene, LEFT, WIDE};
 use smooth_motion::{Animated, Spring};
-use smooth_shapes::color::{Color, Palette};
+use smooth_shapes::color::{rgb, Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -34,9 +35,16 @@ pub enum Backdrop {
     Live,
     /// The wallpaper, blurred once. Placed at the origin of the overlay.
     Wallpaper(CompositionBrush),
+    /// What is behind the window, sharp and bent at the edges.
+    Liquid(Rc<Scene>),
+    /// The same with a soft middle of more body, for glass with text on it.
+    Frosted(Rc<Scene>),
+    /// The same for something small with little to read: the bend shows across most of it.
+    Thin(Rc<Scene>),
     Solid,
 }
 
+#[derive(Clone)]
 pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
@@ -86,6 +94,12 @@ pub struct Shape {
     pub radius: f32,
 }
 
+/// Glass with text on it, light and dark: how far its middle blurs, the life it puts back into the colours, and how
+/// much there is of its own colour in the middle and towards the edges.
+type Middle = [(f32, f32, f32, f32); 2];
+const SOFT: Middle = [(6.0, 1.9, 0.56, 0.16), (6.0, 1.5, 0.62, 0.24)];
+const THIN: Middle = [(2.5, 1.8, 0.38, 0.14), (2.5, 1.6, 0.48, 0.16)];
+
 pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
@@ -94,6 +108,8 @@ pub struct Glass {
     tint: SpriteVisual,
     shadow: SpriteVisual,
     rim: ShapeVisual,
+    /// The bent scene of liquid glass, and the light on it.
+    liquid: RefCell<(Vec<Visual>, Option<Rc<liquid::Owner>>)>,
     /// Clipped to the shape; its origin is the overlay's origin.
     pub content: ContainerVisual,
     /// Not clipped; its origin is the overlay's origin too.
@@ -108,13 +124,20 @@ pub struct Glass {
     frost: RefCell<Option<SpriteVisual>>,
 }
 
+/// Where the glass begins, and how large it is, as formulas about its shape `g`.
+fn place() -> HSTRING {
+    format!("Vector3({LEFT}, g.py - g.h * g.ay, 0)").into()
+}
+fn extent() -> HSTRING {
+    format!("Vector2({WIDE}, g.h)").into()
+}
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
 
 impl Glass {
     pub fn new(gfx: &Rc<Gfx>, overlay: (f32, f32)) -> Result<Glass> {
         let c = &gfx.compositor;
         let props = c.CreatePropertySet()?;
-        for n in NAMES.iter().chain(&[h!("ax"), h!("ay")]) {
+        for n in NAMES.iter().chain(&[h!("ax"), h!("ay"), h!("gl"), h!("gr")]) {
             props.InsertScalar(n, 0.0)?;
         }
         let expr = |e: &HSTRING| -> Result<ExpressionAnimation> {
@@ -122,10 +145,9 @@ impl Glass {
             x.SetReferenceParameter(h!("g"), &props)?;
             Ok(x)
         };
-        const POS: &str = "Vector2(g.px - g.w * g.ax, g.py - g.h * g.ay)";
-        let pos2 = expr(&HSTRING::from(POS))?;
-        let pos3 = expr(&HSTRING::from("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?;
-        let size = expr(h!("Vector2(g.w, g.h)"))?;
+        let pos2 = expr(&HSTRING::from(format!("Vector2({LEFT}, g.py - g.h * g.ay)")))?;
+        let pos3 = expr(&place())?;
+        let size = expr(&extent())?;
         let radius = expr(h!("Vector2(Min(g.r, g.h / 2), Min(g.r, g.h / 2))"))?;
 
         let geo = c.CreateRoundedRectangleGeometry()?;
@@ -151,8 +173,8 @@ impl Glass {
         let rim = c.CreateShapeVisual()?;
         rim.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
         let line = c.CreateRoundedRectangleGeometry()?;
-        line.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 0.5, g.py - g.h * g.ay + 0.5)"))?)?;
-        line.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 1, 0), Max(g.h - 1, 0))"))?)?;
+        line.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector2({LEFT} + 0.5, g.py - g.h * g.ay + 0.5)")))?)?;
+        line.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(Max({WIDE} - 1, 0), Max(g.h - 1, 0))")))?)?;
         line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Min(g.r, g.h / 2) - 0.5, Min(g.r, g.h / 2) - 0.5)"))?)?;
         let shape = c.CreateSpriteShapeWithGeometry(&line)?;
         shape.SetStrokeThickness(1.0)?;
@@ -172,6 +194,7 @@ impl Glass {
             tint,
             shadow,
             rim,
+            liquid: RefCell::default(),
             content,
             above,
             anchor: Cell::new((0.0, 0.0)),
@@ -188,8 +211,8 @@ impl Glass {
     /// without this the text underneath would shine through. Call it before `style`.
     pub fn over(&self) -> Result<()> {
         let v = self.gfx.compositor.CreateSpriteVisual()?;
-        v.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
-        v.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?)?;
+        v.StartAnimation(h!("Offset"), &self.expr(&place())?)?;
+        v.StartAnimation(h!("Size"), &self.expr(&extent())?)?;
         self.backdrop.Parent()?.Children()?.InsertAbove(&v, &self.backdrop)?;
         self.frost.replace(Some(v));
         Ok(())
@@ -217,6 +240,7 @@ impl Glass {
                 }
             }
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
+            Backdrop::Liquid(_) | Backdrop::Frosted(_) | Backdrop::Thin(_) => self.backdrop.SetBrush(None)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
@@ -237,8 +261,21 @@ impl Glass {
             self.backdrop.SetOffset(Vector3::default())?;
             self.backdrop.SetSize(self.rim.Size()?)?;
         } else {
-            self.backdrop.StartAnimation(h!("Offset"), &expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
-            self.backdrop.StartAnimation(h!("Size"), &expr(h!("Vector2(g.w, g.h)"))?)?;
+            self.backdrop.StartAnimation(h!("Offset"), &expr(&place())?)?;
+            self.backdrop.StartAnimation(h!("Size"), &expr(&extent())?)?;
+        }
+        for v in self.liquid.take().0 {
+            v.Parent()?.Children()?.Remove(&v)?;
+        }
+        self.shadow.SetBrush(&s.shadow)?;
+        let r = s.shadow_reach;
+        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3({LEFT} - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
+        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2({WIDE} + {}, g.h + {})", r * 2.0, r * 2.0)))?)?;
+        match &s.backdrop {
+            Backdrop::Liquid(scene) => return self.pour(scene, s.shadow_reach / 34.0, p.dark, None),
+            Backdrop::Frosted(scene) => return self.pour(scene, s.shadow_reach / 34.0, p.dark, Some((SOFT, liquid::EDGE))),
+            Backdrop::Thin(scene) => return self.pour(scene, s.shadow_reach / 34.0, p.dark, Some((THIN, liquid::THIN_EDGE))),
+            _ => {}
         }
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
@@ -252,12 +289,68 @@ impl Glass {
         rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
         rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
         rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
-        self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
-
-        self.shadow.SetBrush(&s.shadow)?;
-        let r = s.shadow_reach;
-        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
-        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+        self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)
+    }
+    /// Liquid glass: the bent scene, hardly any colour, and light along the edges. It comes from above,
+    /// so it is strongest on the upper edge, weaker on the lower one and absent on the sides.
+    fn pour(&self, scene: &Scene, scale: f32, dark: bool, middle: Option<(Middle, (f32, f32))>) -> Result<()> {
+        let c = &self.gfx.compositor;
+        let shape = self.target();
+        let h = shape.rect.h;
+        let body = self.backdrop.Parent()?.Children()?;
+        let bend = liquid::Bend::of(h, scale);
+        let round = shape.radius.min(h / 2.0);
+        let of = Rc::new(liquid::Owner);
+        let lens = liquid::lens(scene, &of, &self.props, if middle.is_some() { bend.framed() } else { bend }, round)?;
+        body.InsertAbove(&lens, &self.backdrop)?;
+        let mut parts: Vec<Visual> = vec![lens.cast()?];
+        let down = |stops: &[(f32, f32, Color)]| -> Result<CompositionLinearGradientBrush> {
+            let b = c.CreateLinearGradientBrush()?;
+            b.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            b.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+            for (at, a, col) in stops {
+                b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, ui_color(col.alpha(*a)))?)?;
+            }
+            Ok(b)
+        };
+        let (body_colour, k) = if dark { (rgb(0x18181c), 1.0) } else { (rgb(0xffffff), 2.2) };
+        let (mut top, mut bottom) = (0.20 * k, 0.26 * k);
+        if let Some((soft, clear)) = middle {
+            let (blur, saturation, share, edge) = soft[dark as usize];
+            (top, bottom) = (edge, edge);
+            let body_colour = [body_colour.r, body_colour.g, body_colour.b];
+            let soft = liquid::Soft { blur: blur * scale, saturation, body: body_colour, share };
+            let middle = liquid::middle(scene, &of, &self.props, bend, clear, round, &soft)?;
+            body.InsertAbove(&middle, &lens)?;
+            parts.push(middle.cast()?);
+        }
+        self.tint.SetBrush(&down(&[(0.0, top, body_colour), (1.0, bottom, body_colour)])?)?;
+        let sheen = c.CreateSpriteVisual()?;
+        sheen.StartAnimation(h!("Offset"), &self.expr(&place())?)?;
+        sheen.StartAnimation(h!("Size"), &self.expr(&extent())?)?;
+        let near = (7.0 * scale / h.max(1.0)).min(0.3);
+        let white = Color::WHITE;
+        sheen.SetBrush(&down(&[(0.0, 0.17, white), (near, 0.045, white), (0.5, 0.0, white), (1.0 - near, 0.02, white), (1.0, 0.10, white)])?)?;
+        body.InsertAbove(&sheen, &self.tint)?;
+        self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&down(&[
+            (0.0, 0.62, white),
+            (0.16, 0.30, white),
+            (0.5, 0.12, white),
+            (0.84, 0.20, white),
+            (1.0, 0.42, white),
+        ])?)?;
+        parts.push(sheen.cast()?);
+        self.liquid.replace((parts, Some(of)));
+        Ok(())
+    }
+    /// The numbers the shape is made of, for formulas of others.
+    pub(crate) fn numbers_of(&self) -> &CompositionPropertySet {
+        &self.props
+    }
+    /// Let formulas say how much wider it is on the left and on the right.
+    pub fn widen(&self, left: &ExpressionAnimation, right: &ExpressionAnimation) -> Result<()> {
+        self.props.StartAnimation(h!("gl"), left)?;
+        self.props.StartAnimation(h!("gr"), right)
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {

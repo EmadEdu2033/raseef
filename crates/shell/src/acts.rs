@@ -3,7 +3,7 @@ use crate::app::{App, Tick};
 use crate::jobs;
 use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
-use crate::surface::{Poke, STEP};
+use crate::surface::Poke;
 use crate::views::topic;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -11,7 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, keys, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 
 /// Where an action was started.
@@ -112,6 +112,26 @@ impl App {
                     self.say(tr("Windows did not allow it"), &self.st.app_name(&id));
                 }
             }
+            Act::Ending(exe) => {
+                self.st.ending = Some(exe);
+                self.dirty |= topic::STATS;
+            }
+            Act::EndAll(exe) => {
+                if wins::end_all(&exe) {
+                    self.st.top.retain(|p| p.exe != exe);
+                } else {
+                    self.say(tr("Windows did not allow it"), &self.st.app_name(&exe));
+                }
+                self.st.ending = None;
+                self.dirty |= topic::STATS;
+                self.later(Tick::Stats, 0);
+            }
+            Act::Language => keys::next_language(wins::foreground()),
+            Act::ClaudeLogin => {
+                if !jobs::claude_login(&self.link, &self.st.cfg.ai) {
+                    self.say(tr("That did not work"), tr("Claude Code was not found on this computer"));
+                }
+            }
             Act::EndProcess(pid) => {
                 if !wins::end_task(pid) {
                     self.say(tr("Windows did not allow it"), "");
@@ -119,7 +139,7 @@ impl App {
             }
             Act::Window(h) => {
                 self.close(false);
-                wins::activate(h);
+                self.bring(h);
             }
             Act::CloseWindow(h) => {
                 wins::close(h);
@@ -418,21 +438,25 @@ impl App {
         match front.filter(|_| !away) {
             Some(i) if w.len() == 1 => {
                 self.close(false);
-                self.poke(id, Poke::Dip);
-                wins::minimize(w[i]);
+                self.put_away(id, w[i]);
             }
             Some(_) => {
                 self.close(false);
-                self.poke(id, Poke::Hop(STEP));
                 // The one at the very back comes next, so clicking again goes through all of them.
-                wins::activate(*w.last().unwrap());
+                self.bring(*w.last().unwrap());
             }
             None => {
                 self.close(false);
-                self.poke(id, Poke::Hop(STEP));
-                wins::activate(first);
+                self.bring(first);
             }
         }
+    }
+    /// On its way `leaving` takes care of it.
+    fn put_away(&mut self, id: &str, h: isize) {
+        if self.motion.genie().is_zero() {
+            self.poke(id, Poke::Dip);
+        }
+        self.put_down(h);
     }
     /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
     fn show(&mut self, id: &str) {
@@ -442,8 +466,7 @@ impl App {
             return self.launch(id.to_string(), false);
         };
         self.close(false);
-        self.poke(id, Poke::Hop(STEP));
-        wins::activate(w);
+        self.bring(w);
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();

@@ -63,7 +63,8 @@ pub enum Msg {
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
-    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
+    /// A small copy, its colour, blurred ones for each screen, and the sharp part below the bar.
+    Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
@@ -364,6 +365,89 @@ pub struct Found {
     pub t3: Option<usize>,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
+    /// Claude Code was asked, and it is not signed in.
+    pub signed_out: bool,
+}
+
+// Claude Code itself knows the limits, but writes them down only when somebody asks for them.
+// So ask it now and then, the way its own user would. The account stays its business.
+
+/// Seconds between two questions, and while somebody looks at the answer.
+const ASK: u64 = 900;
+const ASK_SOON: u64 = 60;
+static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+static SIGNED_OUT: AtomicBool = AtomicBool::new(false);
+/// Its answer in words, if it left none in its file, and when that was.
+static SAID: Mutex<Option<(String, i64)>> = Mutex::new(None);
+
+fn claude_exe() -> Option<PathBuf> {
+    let own = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(r".local\bin"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    own.into_iter().chain(std::env::split_paths(&path)).map(|d| d.join("claude.exe")).find(|p| p.is_file())
+}
+fn claude_kept() -> Option<Plan> {
+    let home = std::env::var_os("CLAUDE_CONFIG_DIR").or_else(|| std::env::var_os("USERPROFILE"))?;
+    usage::claude_kept(&std::fs::read_to_string(PathBuf::from(home).join(".claude.json")).ok()?)
+}
+/// What it prints, unless that takes too long. Out of the way of everything else, and without the user's hooks and plugins.
+fn claude_run(args: &[&str]) -> Option<String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
+    let mut c = Command::new(claude_exe()?);
+    c.args(args).current_dir(data_dir()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut p = c.creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0).spawn().ok()?;
+    let mut out = p.stdout.take()?;
+    let text = std::thread::spawn(move || {
+        let mut s = String::new();
+        out.read_to_string(&mut s).map(|_| s).ok()
+    });
+    let start = Instant::now();
+    while p.try_wait().ok()?.is_none() {
+        if start.elapsed().as_secs() > 60 {
+            let _ = p.kill();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    text.join().ok()?
+}
+/// Ask, if it is time to. Says whether there may be something new.
+fn claude_ask(soon: bool) -> bool {
+    {
+        let mut at = ASKED.lock().unwrap();
+        if at.is_some_and(|t| t.elapsed().as_secs() < if soon { ASK_SOON } else { ASK }) {
+            return false;
+        }
+        *at = Some(Instant::now());
+    }
+    let field = |json: &str, k: &str| serde_json::from_str::<serde_json::Value>(json).ok().and_then(|v| v.get(k).cloned());
+    let Some(status) = claude_run(&["auth", "status"]) else { return false };
+    let signed_in = field(&status, "loggedIn").and_then(|v| v.as_bool()).unwrap_or(false);
+    let was = SIGNED_OUT.swap(!signed_in, SeqCst);
+    if !signed_in {
+        return !was;
+    }
+    let answer = claude_run(&["-p", "/usage", "--output-format", "json", "--strict-mcp-config", "--setting-sources", "project", "--no-session-persistence"]);
+    if let Some(t) = answer.and_then(|a| field(&a, "result")?.as_str().map(String::from)) {
+        *SAID.lock().unwrap() = Some((t, os::util::now()));
+    }
+    true
+}
+/// Let the user sign in to Claude Code, in its own window, and ask again after that.
+pub fn claude_login(link: &Link, cfg: &smooth_core::config::Ai) -> bool {
+    use std::os::windows::process::CommandExt;
+    let Some(exe) = claude_exe() else { return false };
+    let new = windows::Win32::System::Threading::CREATE_NEW_CONSOLE.0;
+    let Ok(mut p) = std::process::Command::new(exe).args(["auth", "login"]).creation_flags(new).spawn() else { return false };
+    let (link, cfg) = (link.clone(), cfg.clone());
+    thread("claude", move || {
+        let _ = p.wait();
+        *ASKED.lock().unwrap() = None;
+        limits(&link, &cfg, true);
+    });
+    true
 }
 
 /// Where T3 Code keeps the state of its providers, one file for each.
@@ -381,41 +465,53 @@ pub fn agents(link: &Link) {
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
-pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
+/// `looking`: somebody has them in front of them.
+pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, looking: bool) {
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
-        let f = claude_file();
-        let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
-        if cfg.codex {
-            all.extend(codex());
+        read_limits(&link, &cfg);
+        if crate::install::claude_ready() && claude_ask(looking) {
+            read_limits(&link, &cfg);
         }
-        let files = t3_files();
-        let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
-        // It reads all accounts together, so one that stayed behind was removed there.
-        let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
-        t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { t3: files.map(|_| t3.len()), own: vec![] };
-        if cfg.t3 {
-            all.extend(t3);
-        }
-        for s in &cfg.sources {
-            let own = match s.starts_with("https://") {
-                true => usage::own(&fetched(s), s, os::util::now()),
-                false => std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
-            };
-            found.own.push(own.len());
-            all.extend(own);
-        }
-        all = usage::merge(all);
-        // Claude and Codex first, accounts of one service together.
-        let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
-        all.sort_by_key(|p| match p.id.as_str() {
-            "claude" => 0,
-            "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
-        });
-        link.send(Msg::Limits(all, found));
     });
+}
+fn read_limits(link: &Link, cfg: &smooth_core::config::Ai) {
+    let f = claude_file();
+    let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
+    if crate::install::claude_ready() {
+        let said = SAID.lock().unwrap().as_ref().and_then(|(t, at)| usage::claude_said(t, *at));
+        // The file says when the limits are reset as well.
+        all.extend(claude_kept().or(said));
+    }
+    if cfg.codex {
+        all.extend(codex());
+    }
+    let files = t3_files();
+    let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
+    // It reads all accounts together, so one that stayed behind was removed there.
+    let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
+    t3.retain(|p| p.seen > newest - 86400);
+    let mut found = Found { t3: files.map(|_| t3.len()), own: vec![], signed_out: SIGNED_OUT.load(SeqCst) };
+    if cfg.t3 {
+        all.extend(t3);
+    }
+    for s in &cfg.sources {
+        let own = match s.starts_with("https://") {
+            true => usage::own(&fetched(s), s, os::util::now()),
+            false => std::fs::read_to_string(s).map(|t| usage::own(&t, s, age(s.as_ref()).unwrap_or(0))).unwrap_or_default(),
+        };
+        found.own.push(own.len());
+        all.extend(own);
+    }
+    all = usage::merge(all);
+    // Claude and Codex first, accounts of one service together.
+    let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
+    all.sort_by_key(|p| match p.id.as_str() {
+        "claude" => 0,
+        "codex" => 1,
+        _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
+    });
+    link.send(Msg::Limits(all, found));
 }
 /// A page, asked for at most every five minutes.
 fn fetched(url: &str) -> String {
@@ -454,7 +550,8 @@ fn codex() -> Option<Plan> {
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+/// `bands`: of these screens the sharp picture as well, only as many lines from the top or the bottom as it says.
+pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, bands: Vec<(isize, i32, i32, i32, i32)>, (lines, top): (u32, bool)) {
     let link = link.clone();
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
@@ -467,7 +564,17 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
                 (id, p)
             })
             .collect();
-        link.send(Msg::Wallpaper(small, accent, blurred));
+        let bands = bands
+            .into_iter()
+            .map(|(id, x, y, w, h)| {
+                let p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), w as u32, h as u32);
+                let lines = lines.min(p.h);
+                let (row, from) = (p.w as usize * 4, if top { 0 } else { p.h - lines } as usize);
+                let bgra = p.bgra[from * row..(from + lines as usize) * row].to_vec();
+                (id, os::image::Pixels { w: p.w, h: lines, bgra })
+            })
+            .collect();
+        link.send(Msg::Wallpaper(small, accent, blurred, bands));
     });
 }
 

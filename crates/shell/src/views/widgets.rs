@@ -30,7 +30,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
-            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
+            Island::Ai => (404.0, (PAD * 2.0 + 34.0 + sign_in_height(st) + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
@@ -192,8 +192,24 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
-        ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
+        let end = r.cut_right(32.0);
+        let value = r.cut_right(74.0);
+        let name = st.app_name(&p.exe);
+        // Pressed once it asks, pressed again it does it.
+        if p.can_end && st.ending.as_ref() == Some(&p.exe) {
+            // Beside the first one, so that a double click does not do both.
+            let b = rect(value.right() - 76.0, value.cy() - 14.0, 78.0, 28.0);
+            ui.p.fill(b, 14.0, c.bad);
+            ui.center(tr("End task"), b, 12.5, 600, smooth_core::color::Color::WHITE);
+            ui.spot(b, &format!("{}: {name}", tr("End task")), 14.0, Act::EndAll(p.exe.clone()));
+        } else {
+            ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, value, 12.5, 600, c.text);
+            if p.can_end {
+                ui.p.icon(g::CLOSE, end.center(26.0, 26.0).offset(3.0, 0.0), 11.0, c.dim);
+                ui.spot(end.center(26.0, 26.0).offset(3.0, 0.0), &format!("{}: {name}", tr("End task")), 13.0, Act::Ending(p.exe.clone()));
+            }
+        }
+        ui.text(&name, r, 13.0, 400, c.text);
     }
 }
 
@@ -282,6 +298,23 @@ fn plans_height(st: &State) -> f32 {
     plans(st).map(|p| plan_height(p, utc(st))).sum()
 }
 
+/// Claude Code is connected but nobody is signed in there, so it cannot say anything.
+fn sign_in_height(st: &State) -> f32 {
+    if st.claude_ready && st.found.signed_out {
+        74.0
+    } else {
+        0.0
+    }
+}
+fn sign_in(ui: &mut Ui, r: Rect) {
+    let c = ui.c;
+    ui.card(r);
+    let mut q = r.inset(15.0, 0.0);
+    ui.button(q.cut_right(84.0).center(84.0, 34.0), None, tr("Sign in"), Kind::Primary, Act::ClaudeLogin);
+    q.cut_right(10.0);
+    ui.text("Claude", rect(q.x, q.cy() - 21.0, q.w, 20.0), 14.0, 600, c.text);
+    ui.text(tr("Sign in once to see its limits"), rect(q.x, q.cy() + 1.0, q.w, 18.0), 12.0, 400, c.dim);
+}
 fn limits(ui: &mut Ui, mut a: Rect) {
     let st = ui.st;
     let gear = rect(a.right() - 26.0, a.y - 3.0, 30.0, 30.0);
@@ -291,6 +324,10 @@ fn limits(ui: &mut Ui, mut a: Rect) {
     title(ui, &mut a, tr("AI limits"), "");
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
     a.cut_top(4.0);
+    let ask = a.cut_top(sign_in_height(st));
+    if ask.h > 0.0 {
+        sign_in(ui, rect(ask.x, ask.y, ask.w, ask.h - 10.0));
+    }
     if plans(st).next().is_none() {
         let foot = a.cut_bottom(36.0);
         ui.empty(a, g::BOLT, tr("No numbers yet"), tr("Choose where they should come from"));
@@ -607,7 +644,7 @@ mod tests {
     #[test]
     fn preview_reserves_one_row_per_app_and_respects_screen_height() {
         let mut st = example();
-        let mut ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1 };
+        let mut ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1, icon: 28.0 };
         let what = What::Windows("Player".into());
         let height = size(&st, ctx, &what).1;
         st.cfg.home.media = false;

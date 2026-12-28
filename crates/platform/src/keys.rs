@@ -22,6 +22,8 @@ pub enum Key {
     Clips,
     /// Alt+Tab pressed; true goes backwards.
     Switch(bool),
+    /// Alt+Shift or Win+Space let go: the language of the keyboard may be another one.
+    Language,
     /// Alt released: go to the chosen window.
     SwitchDone,
     /// A key pressed while the switcher is open.
@@ -151,6 +153,9 @@ impl Machine {
                     if on.switching {
                         out.key = Some(Key::SwitchDone);
                     }
+                    if self.shift && out.key.is_none() {
+                        out.key = Some(Key::Language);
+                    }
                     out.mask = std::mem::take(&mut self.alt_kept);
                 }
                 self.alt = down;
@@ -161,12 +166,16 @@ impl Machine {
             }
             VK_LSHIFT | VK_RSHIFT | VK_SHIFT => {
                 self.shift = down;
+                if self.alt && !down {
+                    out.key = Some(Key::Language);
+                }
                 return out;
             }
             VK_LCONTROL | VK_RCONTROL | VK_CONTROL => {
                 self.used |= self.win && down;
                 return out;
             }
+            VK_SPACE if self.win && !down => out.key = Some(Key::Language),
             _ => {}
         }
         if on.volume && !self.win {
@@ -233,6 +242,32 @@ fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
 pub fn paste() {
     unsafe {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
+    }
+}
+/// The language the window's keys are set to: `ENG`, `ع`. Empty with only one to choose from, `None` when the window does not say.
+pub fn language(window: isize) -> Option<String> {
+    use windows::Win32::Globalization::*;
+    unsafe {
+        if GetKeyboardLayoutList(None) < 2 {
+            return Some(String::new());
+        }
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(crate::util::hwnd(window), None)).0 as usize as u32 & 0xffff;
+        if layout == 0 {
+            return None;
+        }
+        // Arabic, in whichever country.
+        if layout & 0x3ff == 1 {
+            return Some("ع".into());
+        }
+        let mut b = [0u16; 16];
+        (GetLocaleInfoW(layout, LOCALE_SISO639LANGNAME2, Some(&mut b)) > 0).then(|| crate::util::text(&b).to_uppercase())
+    }
+}
+/// As if the user had pressed the keys for it.
+pub fn next_language(window: isize) {
+    const NEXT: usize = 2;
+    unsafe {
+        let _ = PostMessageW(Some(crate::util::hwnd(window)), WM_INPUTLANGCHANGEREQUEST, WPARAM(NEXT), LPARAM(HKL_NEXT as isize));
     }
 }
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?
@@ -370,6 +405,17 @@ mod tests {
         // Nothing else is touched when only this is on.
         let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &[(LWIN, true), (0x33, true), (0x33, false), (LWIN, false)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn the_language_may_change_when_alt_and_shift_are_let_go() {
+        const SHIFT: u16 = VK_LSHIFT.0;
+        for keys in [[(ALT, true), (SHIFT, true), (SHIFT, false), (ALT, false)], [(SHIFT, true), (ALT, true), (ALT, false), (SHIFT, false)]] {
+            let v = run(&mut Machine::default(), &ALL, &keys);
+            assert_eq!(v.iter().filter(|v| v.key == Some(Key::Language)).count(), 1);
+            assert!(v.iter().all(|v| !v.swallow));
+        }
+        let v = run(&mut Machine::default(), &ALL, &[(SHIFT, true), (SHIFT, false), (ALT, true), (ALT, false)]);
+        assert!(v.iter().all(|v| v.key.is_none()));
     }
     #[test]
     fn alt_tab() {

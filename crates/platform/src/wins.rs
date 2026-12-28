@@ -6,6 +6,7 @@ use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -13,6 +14,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
@@ -103,7 +105,7 @@ fn window_aumid(h: HWND) -> Option<String> {
         (!t.is_empty()).then_some(t)
     }
 }
-fn process_aumid(pid: u32) -> Option<String> {
+pub(crate) fn process_aumid(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let (mut b, mut n) = ([0u16; 256], 256u32);
@@ -153,6 +155,8 @@ impl Lister {
             .collect();
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.hwnd).collect();
         owners.retain(|h, _| live.contains(h));
+        out.iter().for_each(|w| note(hwnd(w.hwnd)));
+        snapped().retain(|s| live.contains(&s.0));
         out
     }
 }
@@ -171,6 +175,10 @@ pub fn pid(h: HWND) -> u32 {
 }
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
+}
+/// Is it minimised, by a program that would bring it back at once if asked to?
+pub fn rests(h: isize) -> bool {
+    unsafe { IsIconic(hwnd(h)).as_bool() && !IsHungAppWindow(hwnd(h)).as_bool() }
 }
 pub fn activate(h: isize) {
     unsafe {
@@ -325,6 +333,26 @@ pub fn end(pid: u32) -> bool {
         r
     }
 }
+/// End every process of a program. True when none of them is left.
+pub fn end_all(exe: &str) -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut all = true;
+    unsafe {
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more {
+            let pid = e.th32ProcessID;
+            if crate::util::process_path(pid).is_some_and(|p| p == exe) {
+                // One that is gone by now went with its parent.
+                all &= end_task(pid) || crate::util::process_path(pid).is_none();
+            }
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+    }
+    all
+}
 pub fn elevated(pid: u32) -> bool {
     use windows::Win32::Security::*;
     unsafe {
@@ -398,6 +426,132 @@ pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> 
         q.left < r && q.right > l && q.top < b && q.bottom > t
     }
 }
+/// All of a window and the part of it without its invisible edges, as `left, top, right, bottom`.
+pub type Frame = ([i32; 4], [i32; 4]);
+
+/// Where the windows are that were snapped to a part of the screen. Once one is minimised, Windows only tells where it
+/// was before that. Also those without a title bar (true), which fill the screen in a way of their own.
+static SNAPPED: Mutex<Vec<(isize, Frame, bool)>> = Mutex::new(Vec::new());
+fn snapped() -> std::sync::MutexGuard<'static, Vec<(isize, Frame, bool)>> {
+    SNAPPED.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// A window that draws all of itself, its title bar too. Windows takes it away without a movement and does not ask `gate`.
+pub fn bare(h: isize) -> bool {
+    unsafe { GetWindowLongW(hwnd(h), GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0 }
+}
+/// Remember the place of a window if it is snapped, and forget it if it no longer is.
+fn note(h: HWND) {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            return;
+        }
+        let bare = bare(id(h));
+        let place = if bare || IsWindowArranged(h).as_bool() && !IsZoomed(h).as_bool() { frame(id(h)) } else { None };
+        let mut all = snapped();
+        all.retain(|s| s.0 != id(h));
+        all.extend(place.map(|p| (id(h), p, bare)));
+    }
+}
+/// For a minimised window this is where it will come back.
+pub fn frame(h: isize) -> Option<Frame> {
+    unsafe {
+        let w = hwnd(h);
+        let flat = |r: RECT| [r.left, r.top, r.right, r.bottom];
+        let (mut all, mut seen) = (RECT::default(), RECT::default());
+        if !IsIconic(w).as_bool() {
+            GetWindowRect(w, &mut all).ok()?;
+            DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as _, size_of::<RECT>() as u32).ok()?;
+            // A maximised window hangs over the edges of its screen.
+            if IsZoomed(w).as_bool() {
+                let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() {
+                    let _ = IntersectRect(&mut seen, &seen.clone(), &i.rcMonitor);
+                }
+            }
+            return Some((flat(all), flat(seen)));
+        }
+        if let Some(s) = snapped().iter().find(|s| s.0 == h) {
+            return Some(s.1);
+        }
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetWindowPlacement(w, &mut p).ok()?;
+        if !GetMonitorInfoW(MonitorFromRect(&p.rcNormalPosition, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() {
+            return None;
+        }
+        let edge = GetSystemMetricsForDpi(SM_CXSIZEFRAME, GetDpiForWindow(w)) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, GetDpiForWindow(w));
+        if p.flags.contains(WPF_RESTORETOMAXIMIZED) {
+            seen = i.rcWork;
+            all = RECT { left: seen.left - edge, top: seen.top - edge, right: seen.right + edge, bottom: seen.bottom + edge };
+        } else {
+            // Counted from the corner of the work area.
+            all = p.rcNormalPosition;
+            let _ = OffsetRect(&mut all, i.rcWork.left - i.rcMonitor.left, i.rcWork.top - i.rcMonitor.top);
+            // One pixel of the frame can be seen.
+            let thick = GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
+            let hidden = if thick { edge - 1 } else { 0 };
+            seen = RECT { left: all.left + hidden, top: all.top, right: all.right - hidden, bottom: all.bottom - hidden };
+        }
+        Some((flat(all), flat(seen)))
+    }
+}
+/// The desktop with its wallpaper and icons, and where it is: `left, top, right, bottom`.
+pub fn desktop() -> Option<(isize, [i32; 4])> {
+    unsafe {
+        let h = FindWindowW(w!("Progman"), None).ok()?;
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r).ok()?;
+        Some((id(h), [r.left, r.top, r.right, r.bottom]))
+    }
+}
+/// What can be seen in this part of the desktop below our own windows, the lowest first. `without`: as if this one
+/// were not there.
+pub fn behind((l, t, r, b): (i32, i32, i32, i32), without: isize) -> Vec<(isize, [i32; 4])> {
+    unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
+        unsafe {
+            if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
+                (*(l.0 as *mut Vec<HWND>)).push(h);
+            }
+        }
+        true.into()
+    }
+    let mut all: Vec<HWND> = Vec::with_capacity(64);
+    let mut out = vec![];
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM(&mut all as *mut _ as isize));
+        let ours = GetCurrentProcessId();
+        for h in all.into_iter().filter(|h| id(*h) != without) {
+            let mut q = RECT::default();
+            let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+            let mut seen = RECT::default();
+            // The invisible edges of a window do not count, nor how far a maximised one hangs over its place.
+            if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as _, size_of::<RECT>() as u32).is_err() && GetWindowRect(h, &mut seen).is_err() {
+                continue;
+            }
+            if IsZoomed(h).as_bool() {
+                let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() {
+                    let _ = IntersectRect(&mut seen, &seen.clone(), &i.rcWork);
+                }
+            }
+            if GetWindowRect(h, &mut q).is_err() || seen.left >= r || seen.right <= l || seen.top >= b || seen.bottom <= t || pid(h) == ours || click_through(ex) || cloaked(h) {
+                continue;
+            }
+            if matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+                continue;
+            }
+            out.push((id(h), [q.left, q.top, q.right, q.bottom]));
+            // Nothing shows through a window that fills all of it.
+            if IsZoomed(h).as_bool() && !ex.contains(WS_EX_LAYERED) && q.left <= l && q.right >= r && q.top <= t && q.bottom >= b {
+                out.reverse();
+                return out;
+            }
+        }
+    }
+    out.extend(desktop());
+    out.reverse();
+    out
+}
 /// Windows itself says a full-screen game is running.
 pub fn game_running() -> bool {
     unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) }
@@ -427,22 +581,85 @@ pub enum Change {
     List,
     /// Another process took the foreground.
     Foreground,
+    /// This window is about to be minimised (true) or to come back, and waits for `let_go`.
+    Leaving(isize, bool),
+    /// This window was minimised and nobody was asked before.
+    Gone(isize),
     /// The window in front moved or changed size; only with `FOLLOW`.
     Moved,
     /// A taskbar window of Explorer was shown.
     Taskbar,
+    /// Explorer shows one of its small bubbles, which may be the one for the brightness.
+    Bubble(isize),
 }
 
 /// Report `Change::Moved` as well.
 pub static FOLLOW: AtomicBool = AtomicBool::new(false);
 /// While a window is dragged it moves with every step of the mouse; this often is enough.
-const MOVES: Duration = Duration::from_millis(50);
+const MOVES: Duration = Duration::from_millis(15);
 
 thread_local! {
     static POST: RefCell<Option<Post<Change>>> = const { RefCell::new(None) };
     static FOLLOWED: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
     static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static SHELL: Cell<u32> = const { Cell::new(0) };
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// The window that waits, 0 if none does, whether its place is covered, and since when it waits.
+static WAITING: (Mutex<(isize, bool, Option<Instant>)>, Condvar) = (Mutex::new((0, false, None)), Condvar::new());
+/// If nobody answers it goes on by itself. Windows waits no longer than 100 ms.
+const PATIENCE: Duration = Duration::from_millis(90);
+/// Until something is on the screen it takes this much of it.
+const TO_SHOW: Duration = Duration::from_millis(40);
+
+/// Does this window wait for `let_go` long enough for something to be shown before?
+pub fn waits(h: isize) -> bool {
+    let w = WAITING.0.lock().unwrap_or_else(|e| e.into_inner());
+    w.0 == h && w.2.is_some_and(|t| t.elapsed() < PATIENCE - TO_SHOW)
+}
+
+/// The answer to `Change::Leaving`. `covered`: something lies over the place of the window for as long as Windows moves it.
+/// `false` if it came too late.
+pub fn let_go(h: isize, covered: bool) -> bool {
+    let mut w = WAITING.0.lock().unwrap_or_else(|e| e.into_inner());
+    let in_time = w.0 == h;
+    if in_time {
+        *w = (0, covered, None);
+        WAITING.1.notify_all();
+    }
+    in_time
+}
+/// Windows asks its shell where a window goes when it is minimised, and where it comes from. Until that is answered
+/// nothing on the screen changes, so there is time to lay a picture over it.
+unsafe extern "system" fn gate(w: HWND, m: u32, what: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if m != SHELL.get() || what.0 as u32 & 0x7fff != HSHELL_GETMINRECT || l.0 == 0 {
+            return DefWindowProcW(w, m, what, l);
+        }
+        let info = &mut *(l.0 as *mut SHELLHOOKINFO);
+        let h = id(info.hwnd);
+        *WAITING.0.lock().unwrap_or_else(|e| e.into_inner()) = (h, false, Some(Instant::now()));
+        POST.with_borrow(|p| p.as_ref().map(|p| p(Change::Leaving(h, IsIconic(info.hwnd).as_bool()))));
+        let waits = WAITING.0.lock().unwrap_or_else(|e| e.into_inner());
+        let covered = WAITING.1.wait_timeout_while(waits, PATIENCE, |w| w.0 == h).is_ok_and(|(mut w, _)| std::mem::take(&mut *w).1);
+        let Some((_, [l, t, r, b])) = frame(h).filter(|_| covered) else { return LRESULT(0) };
+        // The movement of Windows cannot be turned off any more, but under the cover nobody sees it.
+        let (x, y) = ((l + r) / 2, (t + b) / 2);
+        info.rc = RECT { left: x - 8, top: y - 8, right: x + 8, bottom: y + 8 };
+        LRESULT(1)
+    }
+}
+/// The window that is asked. Belongs to the thread that calls this.
+fn ask_us() -> Result<()> {
+    unsafe {
+        let name = w!("SmoothShellGate");
+        let hi = GetModuleHandleW(None)?;
+        SHELL.set(RegisterWindowMessageW(w!("SHELLHOOK")));
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(gate), hInstance: hi.into(), lpszClassName: name, ..Default::default() });
+        let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name, None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
+        RegisterShellHookWindow(h).ok()
+    }
 }
 
 /// Watch for what the shell hook does not report. Runs on its own thread; costs nothing while nothing happens.
@@ -456,16 +673,24 @@ pub fn watch(post: Post<Change>) {
                 follow(h);
                 Change::Foreground
             }
+            // By now some have given themselves a title bar, too late to be asked about.
+            EVENT_SYSTEM_MINIMIZESTART if snapped().iter().any(|s| s.0 == id(h) && s.2) => Change::Gone(id(h)),
             // It may be on another screen now, which changes the list.
             EVENT_SYSTEM_MOVESIZEEND => Change::List,
             EVENT_OBJECT_LOCATIONCHANGE => {
                 let now = Instant::now();
-                if unsafe { GetAncestor(h, GA_ROOT) } != h || MOVED.get().is_some_and(|t| now - t < MOVES) {
+                if unsafe { GetAncestor(h, GA_ROOT) } != h {
+                    return;
+                }
+                // Nothing else tells when a window is snapped with the keyboard.
+                note(h);
+                if !FOLLOW.load(Relaxed) || MOVED.get().is_some_and(|t| now - t < MOVES) {
                     return;
                 }
                 MOVED.set(Some(now));
                 Change::Moved
             }
+            EVENT_OBJECT_SHOW if class(h) == "XamlExplorerHostIslandWindow" => Change::Bubble(id(h)),
             EVENT_OBJECT_SHOW => {
                 if !matches!(class(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
                     return;
@@ -492,16 +717,16 @@ pub fn watch(post: Post<Change>) {
             if let Some(old) = FOLLOWED.take() {
                 let _ = UnhookWinEvent(old);
             }
-            if FOLLOW.load(Relaxed) {
-                let thread = GetWindowThreadProcessId(h, None);
-                if thread != 0 {
-                    let e = EVENT_OBJECT_LOCATIONCHANGE;
-                    FOLLOWED.set(Some(SetWinEventHook(e, e, None, Some(hook), 0, thread, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)));
-                }
+            let thread = GetWindowThreadProcessId(h, None);
+            if thread != 0 {
+                let e = EVENT_OBJECT_LOCATIONCHANGE;
+                FOLLOWED.set(Some(SetWinEventHook(e, e, None, Some(hook), 0, thread, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)));
             }
         }
     }
     crate::util::thread("windows", move || unsafe {
+        // Windows waits a tenth of a second for the answer of `gate`, however busy the computer is.
+        crate::util::first_in_line();
         POST.set(Some(post));
         for (a, b) in [
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
@@ -512,6 +737,8 @@ pub fn watch(post: Post<Change>) {
         ] {
             SetWinEventHook(a, b, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
+        // Without it windows go and come the way Windows does it.
+        let _ = ask_us();
         follow(GetForegroundWindow());
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
@@ -549,7 +776,6 @@ pub fn describe(exe: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn a_program_windows_never_saw_as_a_game_is_not_listed() {
         assert!(!listed_game(""));

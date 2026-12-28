@@ -1,5 +1,5 @@
 //! Quick settings: what the status island grows into.
-use super::bar::{battery_glyph, net_glyph, percent, volume_glyph};
+use super::bar::{self, battery_glyph, net_glyph, percent, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::i18n::tr;
@@ -35,6 +35,54 @@ pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
     s.tip = Some(tip);
     ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
 }
+/// Who uses the camera (then the first is true) or the microphone, or did until a moment ago (then the second is).
+fn privacy(st: &State) -> Vec<(String, Vec<(bool, bool)>)> {
+    let u = &st.in_use;
+    let since = smooth_platform::util::now() - smooth_platform::privacy::RECENT;
+    let live = u.camera.iter().map(|p| (p, true, false)).chain(u.microphone.iter().map(|p| (p, false, false)));
+    let recent = u.recent.iter().filter(|x| x.2 > since).map(|(p, camera, _)| (p, *camera, true));
+    let mut out: Vec<(String, Vec<(bool, bool)>)> = vec![];
+    for (p, camera, over) in live.chain(recent) {
+        match out.iter_mut().find(|o| o.0 == *p) {
+            Some(o) => o.1.push((camera, over)),
+            None => out.push((p.clone(), vec![(camera, over)])),
+        }
+    }
+    out
+}
+fn privacy_height(all: &[(String, Vec<(bool, bool)>)]) -> f32 {
+    if all.is_empty() {
+        return 0.0;
+    }
+    24.0 + all.iter().map(|x| x.1.len()).sum::<usize>() as f32 * 28.0 + 10.0
+}
+fn draw_privacy(ui: &mut Ui, a: &mut Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let all = privacy(st);
+    let mut a = a.cut_top(privacy_height(&all)).inset(4.0, 0.0);
+    if all.is_empty() {
+        return;
+    }
+    ui.text(tr("Privacy"), a.cut_top(24.0), 12.5, 600, c.dim);
+    for (id, uses) in all {
+        let mut r = a.cut_top(uses.len() as f32 * 28.0);
+        let mut right = r.cut_right(r.w * 0.5);
+        let mut left = r.cut_top(28.0);
+        ui.picture(&IconRef::App(id.clone()), left.cut_left(22.0).center(22.0, 22.0));
+        left.cut_left(10.0);
+        ui.text(&st.app_name(&id), left, 13.0, 600, c.text);
+        for (camera, over) in uses {
+            let mut r = right.cut_top(28.0);
+            let i = r.cut_left(22.0).center(22.0, 22.0);
+            let (glyph, col, name) = if camera { (g::CAMERA, bar::CAMERA, tr("Camera")) } else { (g::MIC, bar::MICROPHONE, tr("Microphone")) };
+            ui.p.circle(i.cx(), i.cy(), 11.0, if over { col.alpha(0.45) } else { col });
+            ui.p.icon(glyph, i, 11.5, smooth_core::color::Color::WHITE);
+            r.cut_left(10.0);
+            let what = if over { format!("{name}, {}", tr("recently")) } else { name.to_string() };
+            ui.text(&what, r, 12.5, 400, if over { c.dim } else { c.text });
+        }
+    }
+}
 fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)
 }
@@ -43,7 +91,7 @@ fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
 fn brightness_never_controls_a_different_screen() {
     let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
     let mut st = State::new(Default::default(), look);
-    let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let ctx = Ctx { apps: 10, icon: 28.0, monitor: 1, w: 1920.0, h: 1080.0 };
     st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.5 });
     assert!(brightness(&st, ctx).is_none());
     st.screens.push(smooth_platform::power::Screen { monitor: 1, level: 0.3 });
@@ -55,7 +103,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            privacy_height(&privacy(st)) + PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
@@ -145,6 +193,7 @@ pub fn mode_name(m: Mode) -> &'static str {
 
 fn main(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
+    draw_privacy(ui, &mut a);
     let n = &st.net;
     let row = a.cut_top(62.0).columns(2, 8.0);
     let name = if n.name.is_empty() { tr("Not connected") } else { &n.name };
@@ -469,10 +518,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn privacy_names_each_program_once() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let mut st = State::new(Default::default(), look);
+        assert_eq!(privacy_height(&privacy(&st)), 0.0);
+        let now = smooth_platform::util::now();
+        st.in_use.camera = vec!["Claude".into()];
+        st.in_use.recent = vec![("Claude".into(), false, now), ("Zoom".into(), false, now - 3600)];
+        assert_eq!(privacy(&st), vec![("Claude".to_string(), vec![(true, false), (false, true)])]);
+    }
+
+    #[test]
     fn mixer_keeps_volume_and_tray_in_place() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
         let mut st = State::new(Default::default(), look);
-        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let ctx = Ctx { apps: 10, icon: 28.0, monitor: 1, w: 1920.0, h: 1080.0 };
         let closed = size(&st, ctx, Quick::Main);
         st.mixer = true;
         assert_eq!(size(&st, ctx, Quick::Main), closed);
