@@ -28,7 +28,7 @@ html[lang=ar] :is(h1, h2) { line-height: 1.35; }
 .hero::before { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--deep) url(img/quay.webp) 50% 100% / cover no-repeat; }
 /* The words are on the other side, so the sun is as well. */
 html[dir=rtl] .hero::before { transform: scaleX(-1); }
-nav { display: flex; align-items: center; gap: 1.5rem; padding: 1.1rem var(--side); font-size: .97rem; }
+nav { position: relative; z-index: 4; display: flex; align-items: center; gap: 1.5rem; padding: 1.1rem var(--side); font-size: .97rem; }
 .mark { display: flex; align-items: center; gap: .6rem; margin-inline-end: auto; text-decoration: none; font-family: var(--display); font-size: 1.1rem; }
 .mark span { font-weight: 300; opacity: .8; }
 nav > a:not(.mark) { text-decoration: none; }
@@ -42,7 +42,13 @@ html[lang=ar] h1 { letter-spacing: 0; font-size: clamp(2.2rem, 1.2rem + 4vw, 4.3
 .get { display: inline-block; font: 500 1.08rem/1 var(--display); color: var(--ink); background: var(--lamp); padding: 1.05rem 1.7rem; border-radius: 16px; text-decoration: none; box-shadow: 0 10px 30px -10px #0009; transition: transform .35s var(--out), background .2s; }
 .get:hover { transform: translateY(-3px); background: #ffdfab; }
 .get:active { transform: translateY(0) scale(.98); }
-small { display: block; margin-top: .85rem; font-size: .93rem; opacity: .88; }
+small { display: block; margin-top: .85rem; font-size: .93rem; opacity: .95; text-shadow: 0 0 8px var(--deep), 0 1px 2px var(--deep); }
+/* On a low screen the words end above the boat. */
+@media (min-width: 901px) and (max-height: 800px) {
+  html h1, html[lang=ar] h1 { font-size: clamp(2.2rem, 1.2rem + 3.4vw, 3.9rem); }
+  .pitch { padding-top: .6rem; }
+  .pitch p { margin: .8rem 0 1.2rem; }
+}
 
 .stage { position: absolute; inset: 0; overflow: hidden; }
 .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
