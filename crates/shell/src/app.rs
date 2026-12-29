@@ -481,7 +481,8 @@ impl App {
         for k in wanted {
             // Remember that it is on its way, or it would be asked for with every repaint.
             if self.st.icons.borrow_mut().insert(k.clone(), None).is_none() {
-                self.to.loader.load(k);
+                let windows = self.st.wins.iter().filter(|w| w.exe == k || self.st.owner.get(&w.hwnd) == Some(&k)).map(|w| w.hwnd).collect();
+                self.to.loader.load(k, windows);
             }
         }
         self.check_focus();
@@ -1403,14 +1404,16 @@ impl App {
         for w in &list {
             let own = smooth_core::tasks::own_shortcut(&w.aumid, &st.shortcuts, &apps).map(str::to_string);
             let app = || smooth_core::tasks::match_app(&w.aumid, &w.exe, &apps).map(|i| st.apps[i].id.clone());
-            let id = own.or_else(app).unwrap_or_else(|| {
-                // A pinned program that is not in the app list goes by its path.
-                if !w.exe.is_empty() {
-                    smooth_core::tasks::by_path(&w.exe, &pins).to_string()
-                } else {
-                    w.aumid.clone()
+            let id = own.or_else(app).unwrap_or_else(|| smooth_core::tasks::stranger(&w.aumid, &w.exe, &pins).to_string());
+            // Without a picture so far: a new window may have one.
+            if !st.owner.contains_key(&w.hwnd) && matches!(st.icons.borrow().get(&id), Some(None)) {
+                st.icons.borrow_mut().remove(&id);
+            }
+            if !id.contains(":\\") && !st.names.contains_key(&id) && !apps.iter().any(|a| a.0 == id) {
+                if let Some(name) = wins::app_name(w.hwnd) {
+                    st.names.insert(id.clone(), name);
                 }
-            });
+            }
             owner.insert(w.hwnd, id);
         }
         let pairs: Vec<(isize, String)> = list.iter().map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();

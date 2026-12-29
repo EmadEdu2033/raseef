@@ -175,6 +175,17 @@ fn premultiply(p: &mut Pixels) {
         }
     }
 }
+/// The file an icon was loaded from and its number in there, where a larger one may be.
+pub fn icon_source(icon: HICON) -> Option<(String, u16)> {
+    unsafe {
+        let mut i = ICONINFOEXW { cbSize: size_of::<ICONINFOEXW>() as u32, ..Default::default() };
+        GetIconInfoExW(icon, &mut i).ok().ok()?;
+        let _ = DeleteObject(i.hbmColor.into());
+        let _ = DeleteObject(i.hbmMask.into());
+        let file = crate::util::text(&i.szModName);
+        (i.wResID != 0 && file.contains(":\\")).then_some((file, i.wResID))
+    }
+}
 pub fn from_hicon(icon: HICON) -> Option<Pixels> {
     unsafe {
         let mut i = ICONINFO::default();

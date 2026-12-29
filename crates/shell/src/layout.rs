@@ -123,13 +123,21 @@ fn sides(items: &[Item<Island>], width: f32, spare: f32) -> Vec<Placed<Island>> 
     [line(left, MARGIN), line(mid, x), line(right, width - MARGIN - wide(right) + GAP)].concat()
 }
 
-/// Keep the whole row clear, even when a notification makes the pill taller.
-pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
+/// How much of the height the row takes, with the gap to a panel. A notification makes the pill taller.
+fn taken(st: &State) -> f32 {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
     let tall = if st.cfg.bar.order.contains(&Island::Pill) { bar::pill_height(st) } else { 0.0 };
-    let inset = EDGE + bar::thick(st).max(tall) + gap;
+    EDGE + bar::thick(st).max(tall) + gap
+}
+/// The height a panel next to the row can have.
+pub fn room(st: &State, ctx: Ctx) -> f32 {
+    (ctx.h - taken(st) - MARGIN).max(1.0)
+}
+/// Keep the whole row clear.
+pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
+    let inset = taken(st);
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
-    let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
+    let h = size.1.min(room(st, ctx));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
     let y = if st.cfg.bar.edge == Edge::Bottom { ctx.h - inset - h } else { inset };
     rect(x, y, w, h)

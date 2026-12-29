@@ -93,6 +93,16 @@ pub fn by_path<'a>(exe: &'a str, pins: &'a [String]) -> &'a str {
     pins.iter().find(|p| p.eq_ignore_ascii_case(exe)).map_or(exe, |p| p)
 }
 
+/// What a window goes by that belongs to no app in the list. Some parts of Windows, such as its old photo viewer, run
+/// inside a program that is there for all of them, so there the window's own name counts.
+pub fn stranger<'a>(aumid: &'a str, exe: &'a str, pins: &'a [String]) -> &'a str {
+    let host = [r"\dllhost.exe", r"\rundll32.exe"].iter().any(|h| exe.to_lowercase().ends_with(h));
+    if exe.is_empty() || host && !aumid.is_empty() {
+        return aumid;
+    }
+    by_path(exe, pins)
+}
+
 /// Which task owns a media session? Each window supplies (task, app id, executable).
 /// Some players publish only a file name. Two browser profiles can share that file.
 pub fn media_owner<'a>(source: &str, windows: impl Iterator<Item = (&'a str, &'a str, &'a str)> + Clone) -> Option<&'a str> {
@@ -200,6 +210,14 @@ mod tests {
         assert_eq!(by_path(r"C:\Windows\System32\calc.exe", &pins), r"C:\Windows\System32\calc.exe");
         let w = [(1, by_path(r"C:\Windows\System32\Taskmgr.exe", &pins).to_string())];
         assert_eq!(arrange(&mut vec![], &pins, &w, &[]).len(), 2, "no second button");
+    }
+    #[test]
+    fn what_shares_a_program_goes_by_its_own_name() {
+        let (host, pins) = (r"C:\Windows\System32\DllHost.exe", s(&[r"C:\a.exe"]));
+        assert_eq!(stranger("Microsoft.Windows.PhotoViewer", host, &pins), "Microsoft.Windows.PhotoViewer");
+        assert_eq!(stranger("", host, &pins), host);
+        assert_eq!(stranger("Some.Name", r"C:\A.exe", &pins), r"C:\a.exe", "any other goes by its path");
+        assert_eq!(stranger("Some.Name", "", &pins), "Some.Name");
     }
     #[test]
     fn a_helper_belongs_to_its_app() {

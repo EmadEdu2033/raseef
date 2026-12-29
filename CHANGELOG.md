@@ -5,6 +5,16 @@ those who use Raseef: what they will notice, in plain words.
 
 Up to 0.5.0 this was [Smooth](https://github.com/fursonek/smooth) by fursonek and its contributors.
 
+## 0.6.1
+
+### Fixed
+
+- Programs without an icon in their file, such as Windows Photo Viewer and Skydive, show the icon of their window instead of a white
+  one or a question mark.
+- Windows Photo Viewer goes by its own name and no longer shares a button with other parts of Windows.
+- On low screens the calendar in the main panel no longer draws the weeks on top of each other when the whole month is open. The list
+  above makes room for it and comes back when the month is closed.
+
 ## 0.6.0
 
 The first version of Raseef, made from Smooth 0.5.0.

@@ -1,4 +1,5 @@
 //! Open windows: which there are, whose they are, and what can be done with them.
+use crate::image::{self, Pixels};
 use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
 use crate::Post;
 use smooth_core::layout::land;
@@ -97,13 +98,35 @@ fn on_taskbar(h: HWND) -> bool {
     }
 }
 
-fn window_aumid(h: HWND) -> Option<String> {
+fn window_text(h: HWND, k: &PROPERTYKEY) -> Option<String> {
     unsafe {
         let s: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
-        let v = s.GetValue(&PKEY_AppUserModel_ID).ok()?;
-        let t = v.to_string();
+        let t = s.GetValue(k).ok()?.to_string();
         (!t.is_empty()).then_some(t)
     }
+}
+fn window_aumid(h: HWND) -> Option<String> {
+    window_text(h, &PKEY_AppUserModel_ID)
+}
+/// What a window wants its app to be called, if it says so.
+pub fn app_name(h: isize) -> Option<String> {
+    window_text(hwnd(h), &PKEY_AppUserModel_RelaunchDisplayNameResource).filter(|n| !n.starts_with('@'))
+}
+/// The icon a window shows in its corner, for programs that have none in their file. `px` is the wanted size.
+pub fn icon(h: isize, px: i32) -> Option<Pixels> {
+    let w = hwnd(h);
+    let ask = |kind: u32| unsafe {
+        let mut r = 0usize;
+        SendMessageTimeoutW(w, WM_GETICON, WPARAM(kind as usize), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, Some(&mut r));
+        r
+    };
+    let class = |i| unsafe { GetClassLongPtrW(w, i) };
+    // The large ones first.
+    let icons: [&dyn Fn() -> usize; 5] = [&|| ask(ICON_BIG), &|| class(GCLP_HICON), &|| ask(ICON_SMALL2), &|| ask(ICON_SMALL), &|| class(GCLP_HICONSM)];
+    icons.iter().map(|i| HICON(i() as _)).filter(|i| !i.is_invalid()).find_map(|i| {
+        let sharp = image::icon_source(i).and_then(|(file, n)| crate::apps::icon_in(&file, n, px));
+        sharp.or_else(|| image::from_hicon(i).map(image::trim))
+    })
 }
 pub(crate) fn process_aumid(pid: u32) -> Option<String> {
     unsafe {

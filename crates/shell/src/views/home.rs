@@ -11,6 +11,10 @@ use smooth_core::{rect, Rect};
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+/// Below this the list is of no use.
+const LIST_MIN: f32 = 110.0;
+const ROW: f32 = 40.0;
+const AGENDA: usize = 4;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -29,36 +33,62 @@ fn weeks(st: &State) -> usize {
     let start = first.week_start(st.cfg.general.week_starts_monday);
     ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
 }
-fn agenda_height(st: &State) -> f32 {
-    let n = st.agenda(st.day).len();
-    if n == 0 {
-        40.0
-    } else {
-        n.min(4) as f32 * 40.0
+
+/// What of the panel is on show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Plan {
+    media: bool,
+    timer: bool,
+    /// Height of the list; none without it and its tabs.
+    list: Option<f32>,
+    /// Lines under the calendar.
+    agenda: usize,
+}
+fn height(st: &State, p: &Plan) -> f32 {
+    let mut y = PAD + 50.0 + 12.0;
+    if p.media {
+        y += 116.0 + 10.0;
     }
+    if p.timer {
+        y += 52.0 + 10.0;
+    }
+    if let Some(list) = p.list {
+        y += 36.0 + 10.0 + list + 10.0;
+    }
+    if st.cfg.home.calendar {
+        y += 34.0 + 22.0 + weeks(st) as f32 * ROW + 8.0 + p.agenda as f32 * ROW + 8.0 + ROW + PAD - 4.0;
+    }
+    y
+}
+/// On a low screen not everything fits. The days of the calendar always keep their place: first the list gets
+/// shorter, then the lines of the day go, then the list, the timer and the music.
+fn plan(st: &State, room: f32) -> Plan {
+    let h = &st.cfg.home;
+    let lines = if h.calendar { st.agenda(st.day).len().clamp(1, AGENDA) } else { 0 };
+    let all = Plan { media: h.media && st.track.is_some(), timer: h.timer, list: tab(st).map(|_| LIST), agenda: lines };
+    let less = [all, Plan { list: None, ..all }, Plan { list: None, timer: false, ..all }, Plan { list: None, timer: false, media: false, ..all }];
+    for p in less {
+        for agenda in (0..=lines).rev() {
+            let p = Plan { agenda, ..p };
+            let over = (height(st, &p) - room).max(0.0);
+            let list = p.list.map(|l| l - over);
+            // Without a list to give way, half a point is only rounding.
+            if list.map_or(over <= 0.5, |l| l >= LIST_MIN) {
+                return Plan { list, ..p };
+            }
+        }
+    }
+    Plan { agenda: 0, ..less[3] }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    let h = &st.cfg.home;
-    let mut y = PAD + 50.0 + 12.0;
-    if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
-    }
-    if h.timer {
-        y += 52.0 + 10.0;
-    }
-    if tab(st).is_some() {
-        y += 36.0 + 10.0 + LIST + 10.0;
-    }
-    if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
-    }
-    (W, y.min(ctx.h - 24.0))
+    let room = crate::layout::room(st, ctx);
+    (W, height(st, &plan(st, room)).min(room))
 }
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let h = &st.cfg.home;
+    let plan = plan(st, ui.p.area().h);
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
@@ -78,15 +108,15 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
-    if h.media && st.track.is_some() {
+    if plan.media {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
     }
-    if h.timer {
+    if plan.timer {
         timer(ui, a.cut_top(52.0));
         a.cut_top(10.0);
     }
-    if let Some(on) = tab(st) {
+    if let (Some(on), Some(room)) = (tab(st), plan.list) {
         let items: Vec<_> = tabs(st)
             .into_iter()
             .map(|t| {
@@ -100,7 +130,7 @@ pub fn draw(ui: &mut Ui) {
             .collect();
         ui.segments(a.cut_top(36.0), &items);
         a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
+        let mut list = a.cut_top(room);
         a.cut_top(10.0);
         if on == Tab::Todo {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
@@ -123,8 +153,8 @@ pub fn draw(ui: &mut Ui) {
             ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
         }
     }
-    if h.calendar {
-        calendar(ui, a);
+    if st.cfg.home.calendar {
+        calendar(ui, a, plan.agenda);
     }
 }
 
@@ -326,7 +356,8 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-fn calendar(ui: &mut Ui, mut a: Rect) {
+/// `lines`: how much of the day fits under the calendar.
+fn calendar(ui: &mut Ui, mut a: Rect, lines: usize) {
     let (st, c) = (ui.st, ui.c);
     let monday = st.cfg.general.week_starts_monday;
     let today = st.today();
@@ -350,7 +381,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);
     }
     for week in 0..weeks(st) {
-        for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
+        for (i, r) in a.cut_top(ROW).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
             let d = first.add((week * 7 + i) as i64);
             let on = d == st.day;
             let q = r.center(36.0, 36.0);
@@ -376,11 +407,11 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     }
     a.cut_top(8.0);
     let list = st.agenda(st.day);
-    if list.is_empty() {
-        ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
+    if list.is_empty() && lines > 0 {
+        ui.text(tr("Nothing planned"), a.cut_top(ROW).inset(4.0, 0.0), 13.0, 400, c.dim);
     }
-    for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
-        let mut r = a.cut_top(40.0).inset(0.0, 2.0);
+    for (i, (start, end, title, place, own)) in list.iter().take(lines).enumerate() {
+        let mut r = a.cut_top(ROW).inset(0.0, 2.0);
         ui.p.fill(r, 11.0, c.card);
         let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
         let past = if all_day { st.day < today } else { *end.max(start) < st.now };
@@ -391,8 +422,8 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
         if let Some(k) = own {
             ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
         }
-        if i == 3 && list.len() > 4 {
-            ui.right(&format!("+{}", list.len() - 4), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
+        if i + 1 == lines && list.len() > lines {
+            ui.right(&format!("+{}", list.len() - lines), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
         }
         let w = ui.p.measure(title, 13.0, 400).min(r.w);
         ui.text(title, r, 13.0, 400, if past { c.dim } else { c.text });
@@ -402,5 +433,29 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     }
     a.cut_top(8.0);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
-    ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+    ui.field(a.cut_top(ROW), Field::Agenda, hint, Some(g::ADD), 13.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_calendar_keeps_its_place_on_a_low_screen() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let mut st = State::new(Default::default(), look);
+        for month in [false, true] {
+            st.month = month;
+            let whole = plan(&st, 2000.0);
+            assert_eq!((whole.list, whole.timer), (Some(LIST), true), "a high screen has it all");
+            for room in 500..1000 {
+                let p = plan(&st, room as f32);
+                assert!(height(&st, &p) <= room as f32 + 0.6, "{room} {p:?}");
+                // What is drawn agrees with what was measured.
+                let again = plan(&st, height(&st, &p));
+                assert_eq!((again.agenda, again.timer, again.list.is_some()), (p.agenda, p.timer, p.list.is_some()), "{room}");
+            }
+        }
+        st.month = false;
+        assert!(plan(&st, 600.0).list.is_some(), "the list is only away while the month is open");
+    }
 }

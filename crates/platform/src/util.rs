@@ -261,6 +261,40 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
 }
 
 pub fn process_path(pid: u32) -> Option<String> {
+    opened_path(pid).or_else(|| listed_path(pid))
+}
+/// The path of a program that nobody may open, such as one that is allowed to steer others. The list of
+/// processes has it for everybody, with the device in place of the drive.
+fn listed_path(pid: u32) -> Option<String> {
+    #[repr(C)]
+    struct ImageName {
+        pid: usize,
+        len: u16,
+        max: u16,
+        text: *mut u16,
+    }
+    windows::core::link!("ntdll.dll" "system" fn NtQuerySystemInformation(class: i32, info: *mut core::ffi::c_void, len: u32, used: *mut u32) -> i32);
+    const PROCESS_ID_INFORMATION: i32 = 88;
+    let mut b = [0u16; 1024];
+    let mut i = ImageName { pid: pid as usize, len: 0, max: size_of_val(&b) as u16, text: b.as_mut_ptr() };
+    // SAFETY: `i` has the layout Windows expects, and `text` points to `max` bytes that outlive the call.
+    let r = unsafe { NtQuerySystemInformation(PROCESS_ID_INFORMATION, &mut i as *mut _ as _, size_of::<ImageName>() as u32, std::ptr::null_mut()) };
+    let device = String::from_utf16_lossy(&b[..(i.len as usize / 2).min(b.len())]);
+    if r < 0 || device.is_empty() {
+        return None;
+    }
+    ('A'..='Z').find_map(|d| on_drive(&device, d, &drive_device(d)?))
+}
+/// What Windows calls the volume of a drive, like `\Device\HarddiskVolume3`.
+fn drive_device(drive: char) -> Option<String> {
+    let mut b = [0u16; 512];
+    let n = unsafe { windows::Win32::Storage::FileSystem::QueryDosDeviceW(&HSTRING::from(format!("{drive}:")), Some(&mut b)) };
+    (n > 0).then(|| text(&b))
+}
+fn on_drive(path: &str, drive: char, device: &str) -> Option<String> {
+    path.strip_prefix(device).filter(|r| r.starts_with('\\')).map(|r| format!("{drive}:{r}"))
+}
+fn opened_path(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let (mut b, mut n) = ([0u16; 1024], 1024u32);
@@ -369,8 +403,18 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn a_program_nobody_may_open_still_has_a_path() {
+        let me = std::process::id();
+        let path = opened_path(me).unwrap();
+        assert!(listed_path(me).unwrap().eq_ignore_ascii_case(&path));
+        assert_eq!(listed_path(3), None, "no such process");
+        assert_eq!(on_drive(r"\Device\HarddiskVolume12\a.exe", 'C', r"\Device\HarddiskVolume1"), None, "another volume");
+        assert_eq!(on_drive(r"\Device\HarddiskVolume1\a.exe", 'C', r"\Device\HarddiskVolume1").as_deref(), Some(r"C:\a.exe"));
+    }
     #[test]
     fn sums() {
-        assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }

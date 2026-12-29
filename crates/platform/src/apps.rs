@@ -236,6 +236,23 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
         p.map(image::trim)
     }
 }
+/// Is this a program without any icon in it? Windows then shows the same white window for all of them.
+pub fn faceless(id: &str) -> bool {
+    id.contains(":\\") && id.to_lowercase().ends_with(".exe") && Path::new(id).is_file() && unsafe { ExtractIconExW(&HSTRING::from(id), -1, None, None, 0) } == 0
+}
+/// Icon number `n` of a program or library.
+pub fn icon_in(file: &str, n: u16, px: i32) -> Option<Pixels> {
+    unsafe {
+        let mut h = HICON::default();
+        SHDefExtractIconW(&HSTRING::from(file), -(n as i32), 0, Some(&mut h), None, px as u32).ok().ok()?;
+        if h.is_invalid() {
+            return None;
+        }
+        let p = image::from_hicon(h);
+        let _ = DestroyIcon(h);
+        p.map(image::trim)
+    }
+}
 /// The icon straight from the file it is in. The usual way leaves every icon it has touched in a
 /// list of the shell's, at 256×256 and for as long as the process lives: 48 MB for all apps here.
 fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {

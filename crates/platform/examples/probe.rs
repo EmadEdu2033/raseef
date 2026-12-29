@@ -31,6 +31,16 @@ fn main() {
                 l.list();
                 println!("second listing {:?}", t.elapsed());
             }
+            // The icons windows give themselves, as pictures in the folder `OUT`.
+            "faces" => {
+                for (n, w) in wins::Lister::default().list().iter().enumerate() {
+                    let p = wins::icon(w.hwnd, 64);
+                    println!("{} [{}] {} faceless={} name={:?} icon={:?}", w.title.chars().take(24).collect::<String>(), w.aumid, w.exe, apps::faceless(&w.exe), wins::app_name(w.hwnd), p.as_ref().map(|p| (p.w, p.h)));
+                    if let (Some(p), Ok(dir)) = (p, std::env::var("OUT")) {
+                        let _ = image::save_png(&std::path::Path::new(&dir).join(format!("face{n}.png")), &p);
+                    }
+                }
+            }
             "apps" => {
                 let v = apps::installed();
                 println!("{} apps, {:?}", v.len(), t.elapsed());

@@ -1,6 +1,6 @@
 //! Where pictures come from. A key is an app id, a path, or one of these prefixes.
 use smooth_platform::image::Pixels;
-use smooth_platform::{apps, image};
+use smooth_platform::{apps, image, wins};
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 /// Pixels of an app icon; depends on how fine the screens are.
@@ -11,6 +11,23 @@ pub const FACE: &str = "face:";
 
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
+
+/// The picture of an app that has these windows open. What has no icon of its own takes that of its window,
+/// as on the taskbar of Windows. Slow; runs on a worker thread.
+pub fn load_app(key: &str, windows: &[isize]) -> Option<Pixels> {
+    if windows.is_empty() {
+        return load(key);
+    }
+    let own = if apps::faceless(key) { None } else { load(key) };
+    own.or_else(|| {
+        // A window that has just opened gets its icon a moment later.
+        [0, 300, 900].into_iter().find_map(|wait| {
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            windows.iter().find_map(|w| wins::icon(*w, SIZE.load(Relaxed)))
+        })
+    })
+    .or_else(|| load(key))
+}
 
 /// Slow; runs on a worker thread.
 pub fn load(key: &str) -> Option<Pixels> {
