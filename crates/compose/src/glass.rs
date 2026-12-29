@@ -122,6 +122,8 @@ pub struct Glass {
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
+    /// How wide the bent edge is, as a share of the usual.
+    edge: Cell<f32>,
 }
 
 /// Where the glass begins, and how large it is, as formulas about its shape `g`.
@@ -204,6 +206,7 @@ impl Glass {
             lifted: Cell::new(0.0),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
+            edge: Cell::new(1.0),
         })
     }
 
@@ -224,6 +227,10 @@ impl Glass {
         Ok(x)
     }
 
+    /// How wide the bent edge is, as a share of the usual. Says whether that is new; it shows with the next `style`.
+    pub fn set_edge(&self, share: f32) -> bool {
+        self.edge.replace(share) != share
+    }
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
         let c = &self.gfx.compositor;
         match &s.backdrop {
@@ -298,7 +305,7 @@ impl Glass {
         let shape = self.target();
         let h = shape.rect.h;
         let body = self.backdrop.Parent()?.Children()?;
-        let bend = liquid::Bend::of(h, scale);
+        let bend = liquid::Bend::of(h, scale * self.edge.get());
         let round = shape.radius.min(h / 2.0);
         let of = Rc::new(liquid::Owner);
         let lens = liquid::lens(scene, &of, &self.props, if middle.is_some() { bend.framed() } else { bend }, round)?;

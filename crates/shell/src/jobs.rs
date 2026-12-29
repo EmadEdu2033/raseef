@@ -368,6 +368,8 @@ pub struct Found {
     pub own: Vec<usize>,
     /// Claude Code was asked, and it is not signed in.
     pub signed_out: bool,
+    /// Whether Antigravity answers, or first wants something from its user; `None` when it is not on this PC.
+    pub antigravity: Option<bool>,
 }
 
 // Claude Code itself knows the limits, but writes them down only when somebody asks for them.
@@ -392,11 +394,14 @@ fn claude_kept() -> Option<Plan> {
 }
 /// What it prints, unless that takes too long. Out of the way of everything else, and without the user's hooks and plugins.
 fn claude_run(args: &[&str]) -> Option<String> {
+    ask_program(claude_exe()?, args)
+}
+fn ask_program(exe: PathBuf, args: &[&str]) -> Option<String> {
     use std::io::Read;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
-    let mut c = Command::new(claude_exe()?);
+    let mut c = Command::new(exe);
     c.args(args).current_dir(data_dir()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut p = c.creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0).spawn().ok()?;
     let mut out = p.stdout.take()?;
@@ -438,16 +443,49 @@ fn claude_ask(soon: bool) -> bool {
 }
 /// Let the user sign in to Claude Code, in its own window, and ask again after that.
 pub fn claude_login(link: &Link, cfg: &smooth_core::config::Ai) -> bool {
+    claude_exe().is_some_and(|exe| sign_in(link, cfg, exe, &["auth", "login"], &ASKED))
+}
+/// Antigravity asks for whatever it needs when it is opened.
+pub fn antigravity_login(link: &Link, cfg: &smooth_core::config::Ai) -> bool {
+    agy_exe().is_some_and(|exe| sign_in(link, cfg, exe, &[], &AGY_ASKED))
+}
+fn sign_in(link: &Link, cfg: &smooth_core::config::Ai, exe: PathBuf, args: &[&str], asked: &'static Mutex<Option<Instant>>) -> bool {
     use std::os::windows::process::CommandExt;
-    let Some(exe) = claude_exe() else { return false };
     let new = windows::Win32::System::Threading::CREATE_NEW_CONSOLE.0;
-    let Ok(mut p) = std::process::Command::new(exe).args(["auth", "login"]).creation_flags(new).spawn() else { return false };
+    let Ok(mut p) = std::process::Command::new(exe).args(args).current_dir(data_dir()).creation_flags(new).spawn() else { return false };
     let (link, cfg) = (link.clone(), cfg.clone());
-    thread("claude", move || {
+    thread("sign-in", move || {
         let _ = p.wait();
-        *ASKED.lock().unwrap() = None;
+        *asked.lock().unwrap() = None;
         limits(&link, &cfg, true);
     });
+    true
+}
+
+// Antigravity keeps no numbers in its files, but its command line tells them without using any of them up.
+
+static AGY_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+static AGY_SAID: Mutex<Option<Result<Vec<Plan>, usage::SignIn>>> = Mutex::new(None);
+
+fn agy_exe() -> Option<PathBuf> {
+    let own = std::env::var_os("LOCALAPPDATA").map(|h| PathBuf::from(h).join(r"agy\bin"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    own.into_iter().chain(std::env::split_paths(&path)).map(|d| d.join("agy.exe")).find(|p| p.is_file())
+}
+/// Ask, if it is time to. While it waits for its user it is asked only when somebody looks.
+fn agy_ask(soon: bool) -> bool {
+    let Some(exe) = agy_exe() else { return false };
+    let waits = matches!(&*AGY_SAID.lock().unwrap(), Some(Err(_)));
+    {
+        let mut at = AGY_ASKED.lock().unwrap();
+        if at.is_some_and(|t| (waits && !soon) || t.elapsed().as_secs() < if soon { ASK_SOON } else { ASK }) {
+            return false;
+        }
+        *at = Some(Instant::now());
+    }
+    let answer = ask_program(exe, &["-p", "/usage", "--output-format", "json", "--log-file", "NUL"]);
+    let Some(said) = answer.and_then(|a| usage::antigravity(&a, os::util::now())) else { return false };
+    *AGY_SAID.lock().unwrap() = Some(said);
     true
 }
 
@@ -474,6 +512,9 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, looking: bool) {
         if crate::install::claude_ready() && claude_ask(looking) {
             read_limits(&link, &cfg);
         }
+        if cfg.antigravity && agy_ask(looking) {
+            read_limits(&link, &cfg);
+        }
     });
 }
 fn read_limits(link: &Link, cfg: &smooth_core::config::Ai) {
@@ -487,12 +528,16 @@ fn read_limits(link: &Link, cfg: &smooth_core::config::Ai) {
     if cfg.codex {
         all.extend(codex());
     }
+    let agy = AGY_SAID.lock().unwrap().clone();
+    if let (true, Some(Ok(plans))) = (cfg.antigravity, &agy) {
+        all.extend(plans.iter().cloned());
+    }
     let files = t3_files();
     let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
     // It reads all accounts together, so one that stayed behind was removed there.
     let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
     t3.retain(|p| p.seen > newest - 86400);
-    let mut found = Found { t3: files.map(|_| t3.len()), own: vec![], signed_out: SIGNED_OUT.load(SeqCst) };
+    let mut found = Found { t3: files.map(|_| t3.len()), own: vec![], signed_out: SIGNED_OUT.load(SeqCst), antigravity: agy_exe().map(|_| !matches!(agy, Some(Err(_)))) };
     if cfg.t3 {
         all.extend(t3);
     }

@@ -5,6 +5,19 @@ those who use Raseef: what they will notice, in plain words.
 
 Up to 0.5.0 this was [Smooth](https://github.com/fursonek/smooth) by fursonek and its contributors.
 
+## 0.6.2
+
+### New
+
+- The limits of Gemini in Antigravity stand next to those of Claude and Codex. Raseef asks `agy`, the command line of Antigravity, which
+  uses nothing up. If your account has to sign in or be confirmed first, the panel says so.
+
+### Fixed
+
+- Pointing at an app shows what is in its windows even while they are minimised, not only their icon.
+- The frame around these previews is thinner, and the pictures in it are larger.
+- Codex has its logo in the list of limits instead of a letter.
+
 ## 0.6.1
 
 ### Fixed

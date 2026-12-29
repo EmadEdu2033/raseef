@@ -22,3 +22,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The logos in crates/shell/res/logos come from Lobe Icons, https://github.com/lobehub/lobe-icons, Copyright (c) 2023 LobeHub,
+under the same MIT License. They are trademarks of their owners and only name the services whose limits are shown.

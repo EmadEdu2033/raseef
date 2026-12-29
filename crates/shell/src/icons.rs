@@ -9,6 +9,20 @@ pub static SIZE: AtomicI32 = AtomicI32::new(64);
 /// Pictures that came with notifications.
 pub const FACE: &str = "face:";
 
+/// Logos of services whose programs may not be here.
+const LOGO: &str = "logo:";
+pub fn logo(maker: &str) -> Option<String> {
+    logo_file(maker).map(|_| format!("{LOGO}{maker}"))
+}
+fn logo_file(maker: &str) -> Option<&'static [u8]> {
+    match maker {
+        "Claude" => Some(include_bytes!("../res/logos/claude.png")),
+        "Codex" => Some(include_bytes!("../res/logos/codex.png")),
+        "Antigravity" => Some(include_bytes!("../res/logos/antigravity.png")),
+        _ => None,
+    }
+}
+
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
 
@@ -42,6 +56,9 @@ pub fn load(key: &str) -> Option<Pixels> {
     }
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
+    }
+    if let Some(m) = key.strip_prefix(LOGO) {
+        return image::decode(logo_file(m)?, 128).ok();
     }
     if key.starts_with("tray:") || key.is_empty() {
         return None;

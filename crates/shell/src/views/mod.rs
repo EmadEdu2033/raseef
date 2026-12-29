@@ -79,7 +79,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
-        What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
+        What::Island(I::Ai) => LIMITS | CLOCK,
+        What::Widget(I::Ai) => LIMITS | CLOCK | ICONS,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
@@ -183,6 +184,14 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
     t.starts_with('#').then(|| smooth_core::color::Color::parse(t)).flatten()
 }
 
+/// How wide the bent edge of the glass is, as a share of the usual: around live pictures it is a thin frame.
+pub fn edge(w: &What) -> f32 {
+    if matches!(w, What::Windows(_)) {
+        0.4
+    } else {
+        1.0
+    }
+}
 /// Corner radius of the glass.
 pub fn radius(w: &What, h: f32) -> f32 {
     match w {

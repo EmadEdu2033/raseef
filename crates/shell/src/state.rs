@@ -165,6 +165,7 @@ pub enum Act {
     /// The next keyboard language.
     Language,
     ClaudeLogin,
+    AntigravityLogin,
     EndProcess(u32),
     Window(isize),
     CloseWindow(isize),

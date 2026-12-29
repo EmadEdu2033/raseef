@@ -511,4 +511,7 @@ Camera = Kamera
 recently = niedawno
 Sign in = Zaloguj się
 Sign in once to see its limits = Zaloguj się raz, by widzieć limity
+Antigravity was not found on this computer = Nie znaleziono Antigravity na tym komputerze
+Install its command line, agy, to see the limits of Gemini = Zainstaluj jego wiersz poleceń, agy, by widzieć limity Gemini
+Asks its command line for the limits of Gemini = Pyta jego wiersz poleceń o limity Gemini
 Keyboard language = Język klawiatury

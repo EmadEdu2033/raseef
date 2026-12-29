@@ -475,6 +475,15 @@ fn note(h: HWND) {
         all.extend(place.map(|p| (id(h), p, bare)));
     }
 }
+/// How large a minimised window is once it is back. Windows keeps its last picture at that size, but when asked for the
+/// size tells that of the button it has become.
+pub fn resting_size(h: isize) -> Option<(i32, i32)> {
+    if !unsafe { IsIconic(hwnd(h)).as_bool() } {
+        return None;
+    }
+    let [l, t, r, b] = frame(h)?.0;
+    Some((r - l, b - t))
+}
 /// For a minimised window this is where it will come back.
 pub fn frame(h: isize) -> Option<Frame> {
     unsafe {

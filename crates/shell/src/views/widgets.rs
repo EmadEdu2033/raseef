@@ -15,6 +15,9 @@ const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
+/// Between the previews and the edge of their panel, and between two of them.
+const FRAME: f32 = 7.0;
+const GAP: f32 = 6.0;
 
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
@@ -24,7 +27,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
             let cols = n.min(4) as f32;
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
+            let around = FRAME * 2.0 - GAP;
+            (cols * (PREVIEW.0 + GAP) + around, (n.div_ceil(4) as f32 * (PREVIEW.1 + GAP) + around + keys).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
@@ -298,21 +302,27 @@ fn plans_height(st: &State) -> f32 {
     plans(st).map(|p| plan_height(p, utc(st))).sum()
 }
 
-/// Claude Code is connected but nobody is signed in there, so it cannot say anything.
-fn sign_in_height(st: &State) -> f32 {
-    if st.claude_ready && st.found.signed_out {
-        74.0
-    } else {
-        0.0
-    }
+/// Programs that are here but wait for their user to sign in, so they cannot say anything.
+fn waiting(st: &State) -> Vec<(&'static str, Act)> {
+    let claude = (st.claude_ready && st.found.signed_out).then_some(("Claude", Act::ClaudeLogin));
+    let agy = (st.cfg.ai.antigravity && st.found.antigravity == Some(false)).then_some(("Antigravity", Act::AntigravityLogin));
+    claude.into_iter().chain(agy).collect()
 }
-fn sign_in(ui: &mut Ui, r: Rect) {
+const ASK: f32 = 74.0;
+fn sign_in_height(st: &State) -> f32 {
+    waiting(st).len() as f32 * ASK
+}
+fn sign_in(ui: &mut Ui, r: Rect, name: &str, act: Act) {
     let c = ui.c;
     ui.card(r);
     let mut q = r.inset(15.0, 0.0);
-    ui.button(q.cut_right(84.0).center(84.0, 34.0), None, tr("Sign in"), Kind::Primary, Act::ClaudeLogin);
+    ui.button(q.cut_right(84.0).center(84.0, 34.0), None, tr("Sign in"), Kind::Primary, act);
     q.cut_right(10.0);
-    ui.text("Claude", rect(q.x, q.cy() - 21.0, q.w, 20.0), 14.0, 600, c.text);
+    if let Some(l) = crate::icons::logo(name) {
+        ui.picture(&IconRef::File(l), q.cut_left(26.0).center(26.0, 26.0));
+        q.cut_left(11.0);
+    }
+    ui.text(name, rect(q.x, q.cy() - 21.0, q.w, 20.0), 14.0, 600, c.text);
     ui.text(tr("Sign in once to see its limits"), rect(q.x, q.cy() + 1.0, q.w, 18.0), 12.0, 400, c.dim);
 }
 fn limits(ui: &mut Ui, mut a: Rect) {
@@ -324,9 +334,9 @@ fn limits(ui: &mut Ui, mut a: Rect) {
     title(ui, &mut a, tr("AI limits"), "");
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
     a.cut_top(4.0);
-    let ask = a.cut_top(sign_in_height(st));
-    if ask.h > 0.0 {
-        sign_in(ui, rect(ask.x, ask.y, ask.w, ask.h - 10.0));
+    for (name, act) in waiting(st) {
+        let r = a.cut_top(ASK);
+        sign_in(ui, rect(r.x, r.y, r.w, r.h - 10.0), name, act);
     }
     if plans(st).next().is_none() {
         let foot = a.cut_bottom(36.0);
@@ -345,9 +355,12 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     // The program of that service lends its icon, if it is here.
     let app = st.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&p.maker)).or_else(|| st.apps.iter().find(|a| a.name.starts_with(&p.maker)));
     let icon = h.cut_left(22.0);
-    match app {
-        Some(a) => ui.picture(&IconRef::App(a.id.clone()), icon),
-        None => letter(ui.p, &c, &p.maker, icon),
+    match (crate::icons::logo(&p.maker), app) {
+        // These two are at home in programs of another name, or of none.
+        (Some(l), _) if p.maker != "Claude" => ui.picture(&IconRef::File(l), icon),
+        (_, Some(a)) => ui.picture(&IconRef::App(a.id.clone()), icon),
+        (Some(l), None) => ui.picture(&IconRef::File(l), icon),
+        (None, None) => letter(ui.p, &c, &p.maker, icon),
     }
     h.cut_left(9.0);
     if now - p.seen > 1800 {
@@ -520,9 +533,9 @@ fn app_windows(ui: &mut Ui, id: &str) {
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
     let rows = list.len().div_ceil(4).max(1);
-    let step = ((area.h - 20.0) / rows as f32).min(176.0);
+    let step = ((area.h - FRAME * 2.0 + GAP) / rows as f32).min(PREVIEW.1 + GAP);
     for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % 4) as f32 * 236.0, 13.0 + (n / 4) as f32 * step, PREVIEW.0, step - 6.0);
+        let r = rect(FRAME + (n % 4) as f32 * (PREVIEW.0 + GAP), FRAME + (n / 4) as f32 * step, PREVIEW.0, step - GAP);
         let on = w.hwnd == st.active;
         if on {
             ui.p.fill(r, 15.0, c.accent.alpha(0.18));
@@ -539,14 +552,17 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
         ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd));
     }
     ui.text(&w.title, h, 12.0, 400, ui.c.text);
-    let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
+    let shot = rect(r.x + 5.0, r.y + 34.0, r.w - 10.0, r.h - 39.0);
     if shot.h <= 0.0 {
         return;
     }
     ui.p.fill(shot, 9.0, ui.c.card);
+    ui.out.thumbs.push((w.hwnd, shot));
     if !w.minimized {
-        ui.out.thumbs.push((w.hwnd, shot));
-    } else if let Some(id) = ui.st.owner.get(&w.hwnd) {
+        return;
+    }
+    // Below the picture, for a window that has none while it is minimised.
+    if let Some(id) = ui.st.owner.get(&w.hwnd) {
         if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
             if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
                 let side = (shot.h - 16.0).min(104.0);
@@ -652,5 +668,24 @@ mod tests {
         st.cfg.home.media = true;
         ctx.h = 300.0;
         assert_eq!(size(&st, ctx, &what).1, 210.0);
+    }
+
+    #[test]
+    fn logos_are_painted_once_they_are_loaded() {
+        assert!(crate::views::topics(&What::Widget(Island::Ai)) & crate::views::topic::ICONS != 0);
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        for maker in ["Claude", "Codex", "Antigravity"] {
+            let p = crate::icons::load(&crate::icons::logo(maker).unwrap()).unwrap();
+            assert_eq!((p.w, p.h), (128, 128), "{maker}");
+        }
+    }
+    #[test]
+    fn a_program_without_its_user_asks_for_them() {
+        let mut st = example();
+        assert_eq!(sign_in_height(&st), 0.0);
+        st.found.antigravity = Some(false);
+        assert_eq!((waiting(&st).len(), sign_in_height(&st)), (1, ASK));
+        st.cfg.ai.antigravity = false;
+        assert!(waiting(&st).is_empty());
     }
 }

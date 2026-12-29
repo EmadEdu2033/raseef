@@ -66,18 +66,19 @@ impl Thumbs {
         self.tree.as_ref()
     }
     /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
-    pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
+    /// A minimised one comes with the size it will have again.
+    pub fn show(&mut self, list: &[(isize, Rect, Option<(i32, i32)>)], radius: f32) {
         if self.shown.len() == list.len() && self.shown.iter().zip(list).all(|(a, b)| a.source == b.0 && a.at == b.1) {
             return;
         }
         let mut old = std::mem::take(&mut self.shown);
-        for (source, at) in list {
+        for (source, at, size) in list {
             // Starting over makes it blink, so one that has only moved is moved. Rounding to whole
             // pixels may have changed its size by one.
             let same = |p: &Pic| p.source == *source && (p.at.w - at.w).abs() < 1.5 && (p.at.h - at.h).abs() < 1.5;
             let pic = match old.iter().position(same) {
                 Some(i) => Some(old.remove(i).moved(*at)),
-                None => self.add(*source, *at, radius),
+                None => self.add(*source, *at, *size, radius),
             };
             self.shown.extend(pic);
         }
@@ -111,12 +112,12 @@ impl Thumbs {
             }
         }
     }
-    fn add(&mut self, src: isize, at: Rect, radius: f32) -> Option<Pic> {
+    fn add(&mut self, src: isize, at: Rect, resting: Option<(i32, i32)>, radius: f32) -> Option<Pic> {
         let win = self.win;
         let source = HWND(src as _);
         unsafe {
             let plain = DwmRegisterThumbnail(win, source).ok()?;
-            let size = DwmQueryThumbnailSourceSize(plain).unwrap_or_default();
+            let size = resting.map_or_else(|| DwmQueryThumbnailSourceSize(plain).unwrap_or_default(), |(cx, cy)| SIZE { cx, cy });
             if size.cx <= 0 || size.cy <= 0 {
                 let _ = DwmUnregisterThumbnail(plain);
                 return None;

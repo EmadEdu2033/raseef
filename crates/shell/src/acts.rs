@@ -132,6 +132,11 @@ impl App {
                     self.say(tr("That did not work"), tr("Claude Code was not found on this computer"));
                 }
             }
+            Act::AntigravityLogin => {
+                if !jobs::antigravity_login(&self.link, &self.st.cfg.ai) {
+                    self.say(tr("That did not work"), tr("Antigravity was not found on this computer"));
+                }
+            }
             Act::EndProcess(pid) => {
                 if !wins::end_task(pid) {
                     self.say(tr("Windows did not allow it"), "");

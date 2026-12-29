@@ -782,6 +782,7 @@ impl Surface {
         }
         glass.set_anchor(anchor.0, anchor.1)?;
         glass.move_to(Shape { rect: px(r, cx.scale), radius: views::radius(what, r.h) * cx.scale }, None)?;
+        glass.set_edge(views::edge(what));
         glass.style(style, &cx.st.pal)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.page.paint(cx, &s.glass, what, r, false)?;

@@ -181,6 +181,38 @@ fn claude_plan(windows: [Option<Window>; 2], seen: i64) -> Option<Plan> {
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
 }
 
+/// The program first wants its user to sign in, or to confirm who they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignIn;
+/// What the command line of Antigravity answers to `/usage`: one plan for the models of Google, one for those of others.
+/// `None` when that says nothing either way, as without a connection.
+pub fn antigravity(json: &str, seen: i64) -> Option<Result<Vec<Plan>, SignIn>> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    if let Some(e) = v.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+        let e = e.to_lowercase();
+        return ["eligib", "sign in", "signed in", "log in", "logged in", "authenticat"].iter().any(|w| e.contains(w)).then_some(Err(SignIn));
+    }
+    let window = |b: &Value| {
+        let length = match b.get("window")?.as_str()? {
+            "5h" => 5 * 3600,
+            "weekly" => 7 * DAY,
+            _ => 0,
+        };
+        let used = (100.0 - num(b, &["remaining_fraction"])? * 100.0).clamp(0.0, 100.0) as f32;
+        // One that has not begun yet is said to start over in 1970, which `moment` reads as 0.
+        Some(Window { label: String::new(), used, resets_at: b.get("reset_time").and_then(moment).unwrap_or(0), length })
+    };
+    let plan = |g: &Value| {
+        let name = g.get("name")?.as_str()?;
+        let name = name.strip_suffix(" Models").or_else(|| name.strip_suffix(" models")).unwrap_or(name);
+        let mut windows: Vec<_> = g.get("buckets")?.as_array()?.iter().filter_map(window).collect();
+        windows.sort_by_key(|w| w.length);
+        (!windows.is_empty()).then(|| Plan { id: format!("antigravity#{name}"), name: name.into(), maker: "Antigravity".into(), windows, seen, spare: 0 })
+    };
+    let plans: Vec<_> = v.pointer("/command/data/groups")?.as_array()?.iter().filter_map(plan).collect();
+    (!plans.is_empty()).then_some(Ok(plans))
+}
+
 /// The last limits recorded in a Codex session file (one JSON object per line).
 pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
     jsonl.lines().rev().filter(|l| l.contains("rate_limits")).find_map(|l| {
@@ -284,6 +316,29 @@ mod tests {
         assert_eq!(p.windows, [win(34.0, 1000, 18000), win(58.5, 2000, 7 * DAY)]);
         assert_eq!(claude(r#"{"rate_limits":{}}"#, 0), None);
         assert_eq!(claude("nope", 0), None);
+    }
+    #[test]
+    fn reads_antigravity() {
+        let said = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+            {"name":"Gemini Models","buckets":[
+                {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"1970-01-02T00:00:00Z"},
+                {"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":"1970-01-01T01:00:00Z"}]},
+            {"name":"Claude and GPT models","buckets":[
+                {"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+                {"id":"3p-5h","window":"5h"}]}]}}}"#;
+        let p = antigravity(said, 7).unwrap().unwrap();
+        assert_eq!((p[0].name.as_str(), p[0].maker.as_str(), p[0].seen), ("Gemini", "Antigravity", 7));
+        assert_eq!(p[0].windows, [win(50.0, 3600, 18000), win(25.0, DAY, 7 * DAY)]);
+        // No share is said for one of them, and the other has not begun.
+        assert_eq!((p[1].name.as_str(), &p[1].windows[..]), ("Claude and GPT", &[win(0.0, 0, 7 * DAY)][..]));
+        assert_ne!(p[0].id, p[1].id);
+    }
+    #[test]
+    fn antigravity_may_wait_for_its_user() {
+        let no = |e: &str| antigravity(&format!(r#"{{"status":"ERROR","error":"{e}"}}"#), 7);
+        assert_eq!(no("Eligibility check failed: verify your account to continue."), Some(Err(SignIn)));
+        assert_eq!(no("dial tcp: no such host"), None);
+        assert_eq!(antigravity("nope", 7), None);
     }
     #[test]
     fn reads_what_claude_keeps_and_says() {

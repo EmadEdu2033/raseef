@@ -373,6 +373,12 @@ fn rows(l: &mut List, p: Page) {
                 l.button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);
             }
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+            let agy = match st.found.antigravity {
+                None => tr("Install its command line, agy, to see the limits of Gemini"),
+                Some(false) => tr("Sign in once to see its limits"),
+                Some(true) => tr("Asks its command line for the limits of Gemini"),
+            };
+            l.toggle("Antigravity", agy, cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {
